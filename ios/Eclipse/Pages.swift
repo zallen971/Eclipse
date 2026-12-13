@@ -24,6 +24,16 @@ struct StartPage: View {
     @ObservedObject private var settings = SettingsStore.shared
     /// Where the favorites begin: just below the capsule in the middle of the screen.
     let topInset: CGFloat
+    @State private var width: CGFloat = 0
+
+    /// On wide screens, an even number of columns, so on a folding iPhone the fold falls between tiles,
+    /// not through one. Narrow phones keep 3 columns rather than drop to 2.
+    private var columns: [GridItem] {
+        let room = min(max(width - 48, 0), 560)            // the grid's width: 24pt margins, at most 560
+        var count = max(2, Int((room + 8) / 88))            // tiles at least 80pt wide, 8pt apart
+        if count > 3 && count % 2 == 1 { count -= 1 }
+        return Array(repeating: GridItem(.flexible(), spacing: 8), count: count)
+    }
 
     /// What you chose in Settings: the top-level bookmarks, one folder, your most visited sites
     /// (one per site), or nothing. At most 24; the rest are in the library.
@@ -68,7 +78,7 @@ struct StartPage: View {
                             .frame(maxWidth: 260)
                     }
                 } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 80), spacing: 8)], spacing: 24) {
+                    LazyVGrid(columns: columns, spacing: 24) {
                         ForEach(Array(items.prefix(24))) { bookmark in
                             Button { model.open(bookmark.url) } label: {
                                 FavoriteTile(bookmark: bookmark)
@@ -96,6 +106,11 @@ struct StartPage: View {
         }
         .scrollDismissesKeyboard(.immediately)
         .background(DockColors.window)
+        .background(GeometryReader { g in
+            Color.clear
+                .onAppear { width = g.size.width }
+                .onChange(of: g.size.width) { _, w in width = w }
+        })
     }
 }
 
