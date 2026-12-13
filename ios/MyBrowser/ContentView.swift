@@ -22,7 +22,7 @@ struct ContentView: View {
             }
         }
         // Sync when you come back to the app, and before it goes to the background.
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase, initial: true) { _, phase in
             switch phase {
             case .active: model.sync.appBecameActive()
             case .background: model.sync.appWentToBackground()

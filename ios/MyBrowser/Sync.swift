@@ -41,6 +41,36 @@ struct SyncSnapshot: Codable {
     var settings: [String: SyncedSetting]
 }
 
+// Read other devices' files leniently, as desktop/sync.js does: a missing list counts as
+// empty, and a setting this version doesn't understand is skipped rather than failing the file.
+extension SyncSnapshot {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        v = try c.decode(Int.self, forKey: .v)
+        device = try c.decode(SyncDevice.self, forKey: .device)
+        updated = (try? c.decodeIfPresent(Double.self, forKey: .updated)) ?? 0
+        bookmarks = (try? c.decodeIfPresent([SyncBookmark].self, forKey: .bookmarks)) ?? []
+        bookmarkDeletions = (try? c.decodeIfPresent([SyncDeletion].self, forKey: .bookmarkDeletions)) ?? []
+        history = (try? c.decodeIfPresent([SyncHistory].self, forKey: .history)) ?? []
+        historyClears = (try? c.decodeIfPresent([SyncClear].self, forKey: .historyClears)) ?? []
+        let raw = (try? c.decodeIfPresent([String: LenientSetting].self, forKey: .settings)) ?? [:]
+        settings = raw.compactMapValues(\.setting)
+    }
+}
+
+private struct LenientSetting: Decodable {
+    let setting: SyncedSetting?
+    private enum Keys: String, CodingKey { case value, modified }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        if let value = try? c.decode(String.self, forKey: .value), let modified = try? c.decode(Double.self, forKey: .modified) {
+            setting = SyncedSetting(value: value, modified: modified)
+        } else {
+            setting = nil
+        }
+    }
+}
+
 /// This device's data, in sync's terms.
 struct SyncData {
     var bookmarks: [SyncBookmark]
@@ -359,6 +389,7 @@ final class SyncEngine: ObservableObject {
     weak var model: BrowserModel?
     private var timer: Timer?
     private var soon: Task<Void, Never>?
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private let defaultsKey = "sync"
 
     var isOn: Bool { stored.folderBookmark != nil }
@@ -443,7 +474,7 @@ final class SyncEngine: ObservableObject {
 
     /// Starts (or joins) sync in the folder. Returns an error message, or nil when it worked.
     func start(in url: URL, passphrase: String) async -> String? {
-        guard passphrase.count >= 8 else { return "Use a passphrase of at least 8 characters." }
+        guard passphrase.utf16.count >= 8 else { return "Use a passphrase of at least 8 characters." }
         let f = SyncFolder(root: url)
         let outcome = await Task.detached { () -> StartOutcome in
             f.access { () -> StartOutcome in
@@ -504,11 +535,21 @@ final class SyncEngine: ObservableObject {
         timer?.invalidate()
         timer = nil
         guard isOn else { return }
-        let task = UIApplication.shared.beginBackgroundTask(withName: "Sync")
+        endBackgroundTask()
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Sync") { [weak self] in
+            // Out of time: iOS calls this on the main thread, and it must end the task before returning.
+            MainActor.assumeIsolated { self?.endBackgroundTask() }
+        }
         Task {
             await sync()
-            UIApplication.shared.endBackgroundTask(task)
+            endBackgroundTask()
         }
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
     }
 
     private func startTimer() {
@@ -536,16 +577,18 @@ final class SyncEngine: ObservableObject {
 
         let kinds = stored.kinds
         let ownID = stored.deviceID
-        let local = SyncData(
-            bookmarks: model.bookmarks.map { SyncBookmark(url: $0.url.absoluteString, title: $0.title, added: $0.added ?? 0, modified: $0.modified ?? 0) },
-            bookmarkDeletions: stored.bookmarkDeletions,
-            history: model.history.map { SyncHistory(url: $0.url.absoluteString, title: $0.title, visits: $0.visits, last: $0.last.ms) },
-            historyClears: stored.historyClears,
-            settings: SettingsStore.shared.values)
         do {
             let (snapshots, unreadable) = try await Task.detached {
                 try f.access { try f.readDevices(key: key, ownID: ownID) }
             }.value
+            // Take this device's data only now, after the (possibly slow) read: from here to
+            // applying the result nothing else runs, so no change made meanwhile is lost.
+            let local = SyncData(
+                bookmarks: model.bookmarks.map { SyncBookmark(url: $0.url.absoluteString, title: $0.title, added: $0.added ?? 0, modified: $0.modified ?? 0) },
+                bookmarkDeletions: stored.bookmarkDeletions,
+                history: model.history.map { SyncHistory(url: $0.url.absoluteString, title: $0.title, visits: $0.visits, last: $0.last.ms) },
+                historyClears: stored.historyClears,
+                settings: SettingsStore.shared.values)
             let now = Date().ms
             let merged = SyncMerge.merge(local, snapshots, kinds: kinds, now: now)
 
@@ -590,6 +633,7 @@ final class SyncEngine: ObservableObject {
 
 // MARK: - The Sync screen in Settings
 
+@MainActor
 struct SyncView: View {
     @ObservedObject var sync: SyncEngine
     @State private var picking = false
@@ -681,7 +725,7 @@ struct SyncView: View {
     }
 
     private func start(_ url: URL, joining: Bool) async {
-        if pass1.count < 8 { setupError = "Use a passphrase of at least 8 characters."; return }
+        if pass1.utf16.count < 8 { setupError = "Use a passphrase of at least 8 characters."; return }
         if !joining && pass1 != pass2 { setupError = "The two passphrases don’t match."; return }
         working = true
         setupError = await sync.start(in: url, passphrase: pass1)

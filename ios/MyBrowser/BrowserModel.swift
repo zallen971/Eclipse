@@ -80,6 +80,7 @@ final class BrowserModel: ObservableObject {
                 b.modified = b.modified ?? b.added
                 return b
             }
+            saveBookmarks() // didSet doesn't run inside init; save now so the times stay fixed
         }
         sync.model = self
         SettingsStore.shared.onChange = { [weak self] in self?.sync.syncSoon() }

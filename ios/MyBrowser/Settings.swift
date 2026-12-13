@@ -101,6 +101,7 @@ final class SettingsStore: ObservableObject {
 
 enum SettingsPage: Hashable { case clearData, sync }
 
+@MainActor
 struct SettingsView: View {
     @ObservedObject var model: BrowserModel
     @ObservedObject var sync: SyncEngine
@@ -223,6 +224,7 @@ enum ClearRange: String, CaseIterable, Identifiable {
     }
 }
 
+@MainActor
 struct ClearDataView: View {
     @ObservedObject var model: BrowserModel
     @ObservedObject var sync: SyncEngine
