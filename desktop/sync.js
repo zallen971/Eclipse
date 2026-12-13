@@ -5,7 +5,7 @@
 // copies. Each file holds that device's full, merged view, so data also travels through
 // a device that is offline for a while.
 //
-// The iOS app reads and writes the same format (ios/MyBrowser/Sync.swift). Keep them in step.
+// The iOS app reads and writes the same format (ios/Eclipse/Sync.swift). Keep them in step.
 //
 //   <folder>/Eclipse Sync/key.json         how to turn the passphrase into the key
 //   <folder>/Eclipse Sync/<device id>.sync one per device: base64(nonce | ciphertext | tag)

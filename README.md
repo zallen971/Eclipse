@@ -72,7 +72,7 @@ rounds); the cloud service can't read them, and a forgotten passphrase can't be 
 clearing history is passed on to your other devices too. Set it up in Settings › Sync with the same folder and
 passphrase on each device. iPhone and Windows can only share iCloud Drive if iCloud for Windows is installed;
 OneDrive and Dropbox work on iPhone through their apps. Passwords, open tabs and extensions aren't synced.
-Code: `desktop/sync.js` and `ios/MyBrowser/Sync.swift` share one file format and must be kept in step.
+Code: `desktop/sync.js` and `ios/Eclipse/Sync.swift` share one file format and must be kept in step.
 
 **Everything else**
 - Address bar that takes a web address or a search
@@ -133,11 +133,11 @@ Requires a Mac with Xcode 15 or newer.
 ```bash
 brew install xcodegen
 cd ios
-xcodegen            # creates MyBrowser.xcodeproj
-open MyBrowser.xcodeproj
+xcodegen            # creates Eclipse.xcodeproj
+open Eclipse.xcodeproj
 ```
 
-In Xcode, select the **MyBrowser** target → **Signing & Capabilities** → choose your Team. Then pick a simulator
+In Xcode, select the **Eclipse** target → **Signing & Capabilities** → choose your Team. Then pick a simulator
 or a connected iPhone and press **Run** (⌘R).
 
 - A free Apple ID can install the app on your own iPhone, but the install expires after 7 days.
@@ -154,8 +154,8 @@ or a connected iPhone and press **Run** (⌘R).
 | Search engine (default; also in Settings) | `SEARCH_ENGINE` and `SEARCH_ENGINES` in `main.js` | `defaultSearchEngine` in `BrowserModel.swift`, `SearchEngine` in `Settings.swift` |
 | Home page (default; also in Settings) | `HOME_PAGE` in `main.js` | `defaultHomePage` in `BrowserModel.swift` |
 | App ID | `build.appId` in `package.json` | `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml` |
-| Icon | `desktop/build/icon.png` (1024×1024) | `ios/MyBrowser/Assets.xcassets/AppIcon.appiconset/icon.png` (1024×1024, no transparency) |
-| Look | `desktop/ui/style.css` (colors at the top); dock size, wake distance and timing in `DOCK` in `main.js` | `DockColors` and `DockMetrics` in `ios/MyBrowser/ContentView.swift` |
+| Icon | `desktop/build/icon.png` (1024×1024) | `ios/Eclipse/Assets.xcassets/AppIcon.appiconset/icon.png` (1024×1024, no transparency) |
+| Look | `desktop/ui/style.css` (colors at the top); dock size, wake distance and timing in `DOCK` in `main.js` | `DockColors` and `DockMetrics` in `ios/Eclipse/ContentView.swift` |
 
 ## Keep it updated
 
@@ -179,14 +179,14 @@ desktop/
   build/icon.png   app icon
 ios/
   project.yml                 XcodeGen project definition
-  MyBrowser/MyBrowserApp.swift
-  MyBrowser/BrowserModel.swift  tabs, navigation, bookmarks
-  MyBrowser/ContentView.swift   the browser screen and the dock
-  MyBrowser/Panels.swift        suggestions, tab spread, library
-  MyBrowser/Pages.swift         start page and error page
-  MyBrowser/Downloads.swift     downloads
-  MyBrowser/Settings.swift      Settings, Clear Browsing Data
-  MyBrowser/Sync.swift          sync through a cloud folder (same format as desktop/sync.js)
-  MyBrowser/Assets.xcassets     app icon, accent color
+  Eclipse/EclipseApp.swift
+  Eclipse/BrowserModel.swift  tabs, navigation, bookmarks
+  Eclipse/ContentView.swift   the browser screen and the dock
+  Eclipse/Panels.swift        suggestions, tab spread, library
+  Eclipse/Pages.swift         start page and error page
+  Eclipse/Downloads.swift     downloads
+  Eclipse/Settings.swift      Settings, Clear Browsing Data
+  Eclipse/Sync.swift          sync through a cloud folder (same format as desktop/sync.js)
+  Eclipse/Assets.xcassets     app icon, accent color
 .github/workflows/build-desktop.yml   builds desktop installers on Windows, Mac and Linux
 ```

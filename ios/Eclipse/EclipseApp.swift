@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct MyBrowserApp: App {
+struct EclipseApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()

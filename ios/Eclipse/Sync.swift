@@ -216,7 +216,7 @@ enum SyncCrypto {
 enum SyncKeychain {
     private static let base: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "MyBrowserSync",
+        kSecAttrService as String: "MyBrowserSync",   // kept from the old name so a saved sync key is still found
         kSecAttrAccount as String: "key",
     ]
     static func save(_ key: SymmetricKey) {
