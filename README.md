@@ -41,12 +41,27 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
   capsule to move the window.
 - The address shows just the site (e.g. `github.com`) until you click it.
 
+**The floating dock (iPhone and iPad).** The same idea, made for touch:
+- The page fills the screen. The dock is a capsule near the bottom: back, the site, a star to bookmark,
+  the tab dots, and the library button.
+- Scroll down to read and the dock rests as a short line; scroll up, tap the line, or open a page and it
+  comes back.
+- On a new tab, the capsule sits in the middle as the search field, with your favorites beneath it.
+- Tap the address to type. Suggestions from your history and bookmarks appear as you type.
+- **Tabs:** tap the dots to see every tab as a picture of its page (with a + for a new tab), or swipe
+  sideways on the capsule to switch tabs.
+- **Library:** Bookmarks (searchable; touch and hold one for more) and Downloads. Downloads are saved in
+  the Files app under On My iPhone › My Browser › Downloads; tap one to preview it.
+- **Touch and hold the capsule** for Find on Page, Share, Copy Link, Forward, Reload, New Tab, Close Tab
+  and Clear History.
+- Extensions are desktop-only: Apple doesn't allow browser extensions in iOS apps other than Safari.
+
 **Everything else**
 - Address bar that takes a web address or a search
 - Bookmarks (the star in the dock, or Ctrl/Cmd+D), shown as favorites on the new-tab page
 - A friendly error page with retry
 - **Desktop:** keyboard shortcuts (below), zoom, right-click menu (open link in new tab, copy link, search for selection, Inspect), developer tools, full-screen video, and an Allow/Block prompt before a site can use the camera, microphone, location or notifications
-- **iOS:** pull to refresh, swipe from the edge to go back/forward, share button, light/dark mode
+- **iOS:** pull to refresh, swipe from the edge to go back/forward, light/dark mode
 
 Desktop shortcuts (Cmd on Mac, Ctrl elsewhere): **T** new tab · **W** close tab · **L** address ·
 **R** reload · **D** bookmark · **F** find · **G / Shift+G** next/previous match · **+ / − / 0** zoom ·
@@ -117,7 +132,7 @@ or a connected iPhone and press **Run** (⌘R).
 | Home page | `HOME_PAGE` in `main.js` | — |
 | App ID | `build.appId` in `package.json` | `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml` |
 | Icon | `desktop/build/icon.png` (1024×1024) | `ios/MyBrowser/Assets.xcassets/AppIcon.appiconset/icon.png` (1024×1024, no transparency) |
-| Look | `desktop/ui/style.css` (colors at the top); dock size, wake distance and timing in `DOCK` in `main.js` | `ios/MyBrowser/ContentView.swift`; accent color in `Assets.xcassets/AccentColor.colorset` |
+| Look | `desktop/ui/style.css` (colors at the top); dock size, wake distance and timing in `DOCK` in `main.js` | `DockColors` and `DockMetrics` in `ios/MyBrowser/ContentView.swift` |
 
 ## Keep it updated
 

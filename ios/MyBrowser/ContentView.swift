@@ -1,395 +1,531 @@
 import SwiftUI
 import WebKit
+import QuickLook
+
+// The floating dock, iOS version. There are no toolbars: the page fills the screen and the
+// browser is a capsule floating near the bottom. It has four modes, like the desktop app:
+//   rest    a short line above the home indicator (you're reading: scrolling down rests it)
+//   bottom  the full capsule (scroll up, tap the line, or open a page to wake it)
+//   center  on a new tab, the capsule sits in the middle as the search field
+//   hidden  while you type into the page (the keyboard needs the room)
+// Panels (suggestions, the tab spread, the library) rise above the capsule, or drop below
+// it when the capsule is in the middle.
 
 struct ContentView: View {
     @StateObject private var model = BrowserModel()
-    @State private var showTabs = false
-    @State private var showBookmarks = false
 
     var body: some View {
-        Group {
-            if let tab = model.active {
-                BrowserScreen(model: model, tab: tab, showTabs: $showTabs, showBookmarks: $showBookmarks)
-            }
+        if let tab = model.active {
+            BrowserScreen(model: model, tab: tab, downloads: model.downloads)
         }
-        .sheet(isPresented: $showTabs) { TabsSheet(model: model) }
-        .sheet(isPresented: $showBookmarks) { BookmarksSheet(model: model) }
     }
 }
 
-// MARK: - Main screen: address bar, page, toolbar
+enum DockMode { case rest, bottom, center, hidden }
+enum DockPanel: Equatable { case spread, library }
+enum DockField: Hashable { case address, bookmarkSearch }
+enum LibraryTab: Hashable { case bookmarks, downloads }
+
+/// Sizes, matched to the desktop dock.
+enum DockMetrics {
+    static let capsuleHeight: CGFloat = 50
+    static let centerHeight: CGFloat = 56
+    static let maxWidth: CGFloat = 560
+    static let centerAt: CGFloat = 0.30     // new tab: the capsule's position, as a fraction of the height
+    static let panelGap: CGFloat = 10
+}
 
 struct BrowserScreen: View {
     @ObservedObject var model: BrowserModel
     @ObservedObject var tab: BrowserTab
-    @Binding var showTabs: Bool
-    @Binding var showBookmarks: Bool
+    @ObservedObject var downloads: DownloadStore
 
+    @FocusState private var focus: DockField?
     @State private var addressText = ""
-    @FocusState private var addressFocused: Bool
-
-    var body: some View {
-        VStack(spacing: 0) {
-            addressBar
-            ZStack {
-                WebViewContainer(webView: tab.webView)
-                if tab.isStartPage { StartPage(model: model) }
-                if let error = tab.error {
-                    ErrorPage(site: tab.failedURL?.siteName ?? "this page", message: error, retry: tab.reload)
-                }
-            }
-            .ignoresSafeArea(.container, edges: .bottom)
-            toolbar
-        }
-        .onAppear { syncAddress() }
-        .onChange(of: tab.url) { syncAddress() }
-        .onChange(of: tab.id) { syncAddress() }
-    }
-
-    private func syncAddress() {
-        if !addressFocused { addressText = tab.url?.absoluteString ?? "" }
-    }
-
-    private var addressBar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                // While idle the field's text is hidden and the overlay shows just the site, centered.
-                TextField(addressFocused ? "Search or enter address" : "", text: $addressText)
-                    .foregroundStyle(addressFocused ? Color.primary : Color.clear)
-                    .overlay {
-                        if !addressFocused {
-                            HStack(spacing: 5) {
-                                if tab.url?.scheme == "https" {
-                                    Image(systemName: "lock.fill").font(.system(size: 10)).foregroundStyle(.secondary)
-                                }
-                                Text(tab.url?.siteName ?? "Search or enter address")
-                                    .fontWeight(tab.url == nil ? .regular : .medium)
-                                    .foregroundStyle(tab.url == nil ? .secondary : .primary)
-                                    .lineLimit(1)
-                            }
-                            .allowsHitTesting(false)
-                        }
-                    }
-                    .focused($addressFocused)
-                    .keyboardType(.webSearch)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .onSubmit {
-                        model.navigate(addressText)
-                        addressFocused = false
-                    }
-                if addressFocused && !addressText.isEmpty {
-                    Button { addressText = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }
-                } else if tab.url != nil {
-                    Button {
-                        if tab.isLoading { tab.webView.stopLoading() } else { tab.reload() }
-                    } label: {
-                        Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 40)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(Color.accentColor, lineWidth: addressFocused ? 1.5 : 0)
-            }
-            // A thin accent line along the bottom of the pill while the page loads.
-            .overlay(alignment: .bottomLeading) {
-                if tab.isLoading {
-                    GeometryReader { geo in
-                        Capsule().fill(Color.accentColor)
-                            .frame(width: max(12, geo.size.width * tab.progress), height: 2)
-                            .frame(maxHeight: .infinity, alignment: .bottom)
-                    }
-                    .padding(.horizontal, 10)
-                    .animation(.easeOut(duration: 0.2), value: tab.progress)
-                }
-            }
-
-            if addressFocused {
-                Button("Cancel") {
-                    addressFocused = false
-                    addressText = tab.url?.absoluteString ?? ""
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .animation(.default, value: addressFocused)
-    }
-
-    private var toolbar: some View {
-        HStack {
-            Button { tab.webView.goBack() } label: { Image(systemName: "chevron.backward") }
-                .disabled(!tab.canGoBack)
-            Spacer()
-            Button { tab.webView.goForward() } label: { Image(systemName: "chevron.forward") }
-                .disabled(!tab.canGoForward)
-            Spacer()
-            if let url = tab.url {
-                ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
-            } else {
-                Image(systemName: "square.and.arrow.up").foregroundStyle(.tertiary)
-            }
-            Spacer()
-            Button { showBookmarks = true } label: { Image(systemName: "book") }
-            Spacer()
-            Button { showTabs = true } label: {
-                Image(systemName: "square.on.square")
-                    .overlay(Text("\(model.tabs.count)").font(.system(size: 9, weight: .bold)).offset(x: 2, y: 2))
-            }
-        }
-        .font(.title3)
-        .padding(.horizontal, 24)
-        .padding(.top, 10)
-        .padding(.bottom, 6)
-        .background(.bar)
-    }
-}
-
-// MARK: - Hosts the active tab's WKWebView
-
-struct WebViewContainer: UIViewRepresentable {
-    let webView: WKWebView
-
-    func makeUIView(context: Context) -> UIView { UIView() }
-
-    func updateUIView(_ container: UIView, context: Context) {
-        guard container.subviews.first !== webView else { return }
-        container.subviews.forEach { $0.removeFromSuperview() }
-        webView.frame = container.bounds
-        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        container.addSubview(webView)
-    }
-}
-
-// MARK: - Start page (new tab)
-
-struct StartPage: View {
-    @ObservedObject var model: BrowserModel
-
-    var body: some View {
-        ScrollView {
-            Group {
-                if model.bookmarks.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "star").font(.system(size: 20, weight: .light))
-                        Text("Bookmark a page from the book menu and it will appear here.")
-                            .multilineTextAlignment(.center)
-                    }
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: 260)
-                } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 80), spacing: 8)], spacing: 24) {
-                        ForEach(model.bookmarks) { bookmark in
-                            Button { model.navigate(bookmark.url.absoluteString) } label: {
-                                FavoriteTile(bookmark: bookmark)
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button("Remove from Favorites", systemImage: "star.slash", role: .destructive) {
-                                    model.bookmarks.removeAll { $0.id == bookmark.id }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .frame(maxWidth: 560)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 24)
-            .padding(.top, 96)
-        }
-        .background(Color(.systemGroupedBackground))
-    }
-}
-
-/// A site icon on a soft tile, with the site's first letter as a fallback.
-struct FavoriteTile: View {
-    let bookmark: Bookmark
+    @State private var suggestions: [Suggestion] = []
+    @State private var panel: DockPanel?
+    @State private var libraryTab: LibraryTab = .bookmarks
+    @State private var keyboardOverlap: CGFloat = 0
+    @State private var previewURL: URL?
+    @State private var confirmClearHistory = false
+    @State private var ringVisible = false
     @Environment(\.colorScheme) private var colorScheme
 
+    private var editing: Bool { focus == .address }
+
+    private var mode: DockMode {
+        if keyboardOverlap > 0 && focus == nil { return .hidden } // typing into the page
+        if tab.isStartPage { return .center }
+        if editing || panel != nil || model.dockAwake || tab.error != nil { return .bottom }
+        return .rest
+    }
+
+    private var siteColor: Color { DockColors.usable(tab.themeColor, dark: colorScheme == .dark) }
+    private var showSuggestions: Bool { editing && !addressText.trimmingCharacters(in: .whitespaces).isEmpty }
+
     var body: some View {
-        VStack(spacing: 8) {
+        GeometryReader { geo in
+            let m = mode
+            let centerY = geo.size.height * DockMetrics.centerAt
             ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color(.tertiarySystemFill))
-                AsyncImage(url: faviconURL) { phase in
-                    Group {
-                        if let image = phase.image {
-                            image.resizable().interpolation(.high).scaledToFit()
-                                .frame(width: 26, height: 26)
-                                .padding(colorScheme == .dark ? 4 : 0)
-                                // Many icons are dark; give them a light plate in dark mode.
-                                .background(colorScheme == .dark ? Color.white.opacity(0.92) : .clear,
-                                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        } else {
-                            Text(String(bookmark.url.siteName.prefix(1)).uppercased())
-                                .font(.title3.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                page(topInset: centerY + DockMetrics.centerHeight + 28, bottomInset: geo.safeAreaInsets.bottom)
+
+                // Tap outside an open panel to close it.
+                if panel != nil {
+                    Color.black.opacity(colorScheme == .dark ? 0.3 : 0.08)
+                        .ignoresSafeArea()
+                        .onTapGesture { withAnimation(.snappy) { panel = nil } }
+                        .transition(.opacity)
+                }
+
+                switch m {
+                case .center: centerDock(geo: geo, centerY: centerY)
+                case .bottom: bottomDock(geo: geo)
+                case .rest: restLine
+                case .hidden: EmptyView()
+                }
+            }
+            .animation(.snappy(duration: 0.34), value: m)
+            .animation(.snappy(duration: 0.25), value: panel)
+            .animation(.snappy(duration: 0.25), value: editing)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+                guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                let screenBottom = geo.frame(in: .global).maxY + geo.safeAreaInsets.bottom
+                withAnimation(.easeOut(duration: 0.25)) { keyboardOverlap = max(0, screenBottom - frame.minY) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                withAnimation(.easeOut(duration: 0.25)) { keyboardOverlap = 0 }
+            }
+        }
+        .ignoresSafeArea(.keyboard) // the dock moves above the keyboard itself, only when it should
+        .background(pageBackground.ignoresSafeArea())
+        .onChange(of: focus) { _, newValue in
+            if newValue == .address {
+                panel = nil
+                addressText = tab.url?.absoluteString ?? ""
+                suggestions = []
+                // Select the address so typing replaces it.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil)
+                }
+            } else {
+                addressText = tab.url?.absoluteString ?? ""
+            }
+        }
+        .onChange(of: addressText) { _, text in
+            if editing { suggestions = model.suggest(text) }
+        }
+        .onChange(of: model.activeID) { _, _ in
+            panel = nil
+            // A fresh new tab: put the cursor in the search field, like a desktop browser.
+            if model.active?.isStartPage == true {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    if model.active?.isStartPage == true { focus = .address }
+                }
+            }
+        }
+        .onChange(of: downloads.activeCount) { old, new in
+            if new > old { ringVisible = true; model.wakeDock() }
+            if new == 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                    if downloads.activeCount == 0 { withAnimation { ringVisible = false } }
+                }
+            }
+        }
+        .sensoryFeedback(.selection, trigger: model.activeID)
+        .quickLookPreview($previewURL)
+        .confirmationDialog("Clear your browsing history?", isPresented: $confirmClearHistory, titleVisibility: .visible) {
+            Button("Clear History", role: .destructive) { model.clearHistory() }
+        } message: {
+            Text("This removes every page from the suggestions shown as you type. Bookmarks are kept.")
+        }
+    }
+
+    // MARK: The page
+
+    /// The status bar area takes the site's color (or the page background).
+    private var pageBackground: Color {
+        if let c = tab.themeColor { return Color(uiColor: c) }
+        return DockColors.window
+    }
+
+    private func page(topInset: CGFloat, bottomInset: CGFloat) -> some View {
+        ZStack {
+            WebViewContainer(webView: tab.webView)
+            if tab.isStartPage { StartPage(model: model, topInset: topInset) }
+            if let error = tab.error {
+                ErrorPage(site: tab.failedURL?.siteName ?? "this page", message: error, retry: tab.reload)
+            }
+        }
+        .ignoresSafeArea(.container, edges: .bottom) // pages run under the dock, to the screen's edge
+    }
+
+    // MARK: Dock layouts
+
+    private func capsuleWidth(_ geo: GeometryProxy, center: Bool = false) -> CGFloat {
+        min(geo.size.width - (center ? 32 : 24), center ? 600 : DockMetrics.maxWidth)
+    }
+
+    private func bottomDock(geo: GeometryProxy) -> some View {
+        // While you type in the dock, it rides on top of the keyboard.
+        let lift = focus != nil && keyboardOverlap > 0 ? keyboardOverlap - geo.safeAreaInsets.bottom : 0
+        let bottomPad = max(8, lift + 8)
+        let room = geo.size.height - bottomPad - DockMetrics.capsuleHeight - DockMetrics.panelGap - 16
+        return VStack(spacing: DockMetrics.panelGap) {
+            Spacer(minLength: 0)
+            panelView(room: room, width: capsuleWidth(geo), below: false)
+            capsule(width: capsuleWidth(geo), center: false)
+        }
+        .padding(.bottom, bottomPad)
+        .frame(maxWidth: .infinity)
+        .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.6, anchor: .bottom)),
+                                removal: .opacity.combined(with: .scale(scale: 0.4, anchor: .bottom))))
+    }
+
+    private func centerDock(geo: GeometryProxy, centerY: CGFloat) -> some View {
+        let top = max(12, centerY - DockMetrics.centerHeight / 2)
+        let keyboardTop = geo.size.height + geo.safeAreaInsets.bottom - keyboardOverlap
+        let room = max(120, min(geo.size.height, keyboardTop) - top - DockMetrics.centerHeight - DockMetrics.panelGap - 12)
+        return VStack(spacing: DockMetrics.panelGap) {
+            capsule(width: capsuleWidth(geo, center: true), center: true)
+            panelView(room: room, width: capsuleWidth(geo, center: true), below: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.top, top)
+        .frame(maxWidth: .infinity)
+        .transition(.opacity)
+    }
+
+    /// At rest: a short line, like a handle. Tap it or swipe up on it to wake the dock.
+    private var restLine: some View {
+        VStack {
+            Spacer()
+            ZStack(alignment: .leading) {
+                Capsule().fill(DockColors.rest)
+                if tab.isLoading {
+                    Capsule().fill(siteColor).frame(width: max(10, 110 * tab.progress))
+                        .animation(.easeOut(duration: 0.2), value: tab.progress)
+                }
+            }
+            .frame(width: 110, height: 5)
+            .overlay(Capsule().stroke(DockColors.restRim, lineWidth: 1))
+            .frame(width: 200, height: 30)
+            .contentShape(Rectangle())
+            .onTapGesture { model.wakeDock() }
+            .gesture(DragGesture(minimumDistance: 10).onEnded { v in if v.translation.height < -10 { model.wakeDock() } })
+            .accessibilityElement()
+            .accessibilityLabel("Show browser controls")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { model.wakeDock() }
+        }
+        .padding(.bottom, 2)
+        .transition(.opacity)
+    }
+
+    // MARK: The capsule
+
+    private func capsule(width: CGFloat, center: Bool) -> some View {
+        HStack(spacing: 2) {
+            if !editing && !center {
+                DockIconButton(systemName: "chevron.backward", label: "Back") { tab.webView.goBack() }
+                    .disabled(!tab.canGoBack)
+            }
+            if editing {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(DockColors.muted)
+                    .padding(.leading, 8)
+            }
+            addressField
+            if editing {
+                if !addressText.isEmpty {
+                    Button { addressText = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(DockColors.muted)
+                    }
+                    .accessibilityLabel("Clear")
+                }
+                Button("Cancel") { focus = nil }
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(DockColors.ink)
+                    .padding(.horizontal, 10)
+            } else {
+                if !center, let url = tab.url, ["http", "https"].contains(url.scheme ?? "") {
+                    let on = model.isBookmarked(url)
+                    DockIconButton(systemName: on ? "star.fill" : "star", label: on ? "Remove bookmark" : "Bookmark this page",
+                                   tint: on ? siteColor : DockColors.ink) { model.toggleBookmark(for: tab) }
+                }
+                if ringVisible {
+                    DownloadRing(downloads: downloads, color: siteColor) { openPanel(.library, tab: .downloads) }
+                }
+                TabDots(tabs: model.tabs, activeID: model.activeID, color: siteColor)
+                    .onTapGesture { togglePanel(.spread) }
+                    .accessibilityElement()
+                    .accessibilityLabel("\(model.tabs.count) tabs")
+                    .accessibilityHint("Shows all tabs")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { togglePanel(.spread) }
+                DockIconButton(systemName: "square.grid.2x2", label: "Bookmarks and downloads",
+                               tint: DockColors.ink, highlighted: panel == .library) { togglePanel(.library) }
+            }
+        }
+        .padding(.horizontal, 6)
+        .frame(width: width, height: center ? DockMetrics.centerHeight : DockMetrics.capsuleHeight)
+        .background(DockColors.cap, in: Capsule())
+        .overlay(Capsule().strokeBorder(DockColors.hairline, lineWidth: 0.5))
+        .overlay(alignment: .bottom) {
+            // While a page loads, a thin line in the site's color runs along the bottom.
+            if tab.isLoading && !center {
+                GeometryReader { g in
+                    Capsule().fill(siteColor).frame(width: max(12, g.size.width * tab.progress), height: 2)
+                }
+                .frame(height: 2)
+                .padding(.horizontal, 26)
+                .padding(.bottom, 3)
+                .animation(.easeOut(duration: 0.2), value: tab.progress)
+            }
+        }
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.5 : 0.16), radius: 16, y: 6)
+        .contextMenu { if !editing { capsuleMenu } }
+        // Swipe sideways on the capsule to change tabs; swipe up to see them all.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24).onEnded { v in
+                guard !editing else { return }
+                let dx = v.translation.width, dy = v.translation.height
+                if abs(dx) > abs(dy), abs(dx) > 50 { model.cycleTab(dx < 0 ? 1 : -1) }
+                else if dy < -40 { openPanel(.spread) }
+            }
+        )
+    }
+
+    private var addressField: some View {
+        TextField("Search or type an address", text: $addressText)
+            .font(.system(size: 16))
+            .foregroundStyle(editing ? DockColors.ink : .clear)
+            .tint(siteColor)
+            .focused($focus, equals: .address)
+            .keyboardType(.webSearch)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .submitLabel(.go)
+            .onSubmit(submitAddress)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay {
+                // While idle, show just the site, centered (the full address appears when you tap).
+                if !editing {
+                    HStack(spacing: 5) {
+                        if tab.url?.scheme == "https" {
+                            Image(systemName: "lock.fill").font(.system(size: 10)).foregroundStyle(DockColors.muted)
                         }
+                        Text(tab.url?.siteName ?? "Search or type an address")
+                            .font(.system(size: 15, weight: tab.url == nil ? .regular : .semibold))
+                            .foregroundStyle(tab.url == nil ? DockColors.muted : DockColors.ink)
+                            .lineLimit(1)
                     }
+                    .allowsHitTesting(false)
                 }
             }
-            .frame(width: 58, height: 58)
-            Text(bookmark.shortTitle)
-                .font(.caption)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.primary)
-        }
-        .frame(maxWidth: 88)
     }
 
-    private var faviconURL: URL? {
-        guard let scheme = bookmark.url.scheme, let host = bookmark.url.host else { return nil }
-        return URL(string: "\(scheme)://\(host)/favicon.ico")
+    @ViewBuilder private var capsuleMenu: some View {
+        if let url = tab.url {
+            Button("Find on Page", systemImage: "doc.text.magnifyingglass") { tab.showFind() }
+            ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
+            Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = url }
+        }
+        Button("Forward", systemImage: "chevron.forward") { tab.webView.goForward() }
+            .disabled(!tab.canGoForward)
+        if tab.url != nil {
+            Button(tab.isLoading ? "Stop" : "Reload", systemImage: tab.isLoading ? "xmark" : "arrow.clockwise") {
+                if tab.isLoading { tab.webView.stopLoading() } else { tab.reload() }
+            }
+        }
+        Divider()
+        Button("New Tab", systemImage: "plus.square.on.square") { model.newTab() }
+        Button("Close Tab", systemImage: "xmark.square", role: .destructive) { model.close(tab) }
+        Divider()
+        Button("Clear History…", systemImage: "clock.arrow.circlepath") { confirmClearHistory = true }
+    }
+
+    private func submitAddress() {
+        // If the best match starts with what you typed (e.g. "git" → github.com), open it.
+        if let first = suggestions.first, first.completes {
+            model.open(first.url)
+        } else {
+            model.navigate(addressText)
+        }
+        focus = nil
+    }
+
+    // MARK: Panels
+
+    private func togglePanel(_ p: DockPanel) {
+        if panel == p { panel = nil } else { openPanel(p) }
+    }
+
+    private func openPanel(_ p: DockPanel, tab libTab: LibraryTab? = nil) {
+        focus = nil
+        if let libTab { libraryTab = libTab }
+        if p == .spread { tab.captureSnapshot() }
+        panel = p
+        model.wakeDock()
+    }
+
+    @ViewBuilder
+    private func panelView(room: CGFloat, width: CGFloat, below: Bool) -> some View {
+        let maxHeight = max(120, room)
+        let shown: AnyView? = {
+            if showSuggestions {
+                return AnyView(SuggestionsPanel(query: addressText, suggestions: suggestions, maxHeight: maxHeight) { url in
+                    model.open(url)
+                    focus = nil
+                } onSearch: {
+                    model.navigate(addressText)
+                    focus = nil
+                })
+            }
+            switch panel {
+            case .spread:
+                return AnyView(TabSpread(model: model, maxHeight: maxHeight) { panel = nil })
+            case .library:
+                return AnyView(LibraryPanel(model: model, downloads: downloads, selection: $libraryTab,
+                                            focus: $focus, previewURL: $previewURL, maxHeight: maxHeight) { panel = nil })
+            case nil:
+                return nil
+            }
+        }()
+        if let shown {
+            shown
+                .frame(width: min(width + 8, 600))
+                .background(DockColors.cap, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(DockColors.hairline, lineWidth: 0.5))
+                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.5 : 0.16), radius: 18, y: 6)
+                .transition(.opacity.combined(with: .offset(y: below ? -8 : 8)))
+        }
     }
 }
 
-struct ErrorPage: View {
-    let site: String
-    let message: String
-    let retry: () -> Void
+// MARK: - Small dock parts
+
+struct DockIconButton: View {
+    let systemName: String
+    let label: String
+    var tint: Color = DockColors.ink
+    var highlighted = false
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Can’t reach \(site)").font(.title2.weight(.semibold))
-            Text(message).foregroundStyle(.secondary)
-            Button("Try again", action: retry)
-                .buttonStyle(.borderedProminent)
-                .padding(.top, 14)
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(tint)
+                .opacity(isEnabled ? 1 : 0.3)
+                .frame(width: 38, height: 38)
+                .background(highlighted ? DockColors.hover : .clear, in: Circle())
+                .contentShape(Circle())
         }
-        .frame(maxWidth: 420, alignment: .leading)
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .padding(.top, 80)
-        .background(Color(.systemGroupedBackground))
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 
-// MARK: - Display helpers
-
-extension URL {
-    /// "https://www.github.com/a/b" -> "github.com"
-    var siteName: String {
-        if isFileURL { return lastPathComponent }
-        guard let host else { return absoluteString }
-        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
-    }
-}
-
-extension Bookmark {
-    /// "GitHub - electron/electron: Build…" -> "GitHub"
-    var shortTitle: String {
-        var first = title
-        for separator in [" - ", " – ", " — ", " | ", " · ", ": "] {
-            if let range = first.range(of: separator) { first = String(first[..<range.lowerBound]) }
-        }
-        first = first.trimmingCharacters(in: .whitespaces)
-        return (!first.isEmpty && first.count <= 40) ? first : url.siteName
-    }
-}
-
-// MARK: - Tab switcher
-
-struct TabsSheet: View {
-    @ObservedObject var model: BrowserModel
-    @Environment(\.dismiss) private var dismiss
+/// Tabs as dots; the current one is a longer pill in the site's color.
+struct TabDots: View {
+    let tabs: [BrowserTab]
+    let activeID: UUID?
+    let color: Color
+    private let maxDots = 7
 
     var body: some View {
-        NavigationStack {
-            List {
-                ForEach(model.tabs) { tab in
-                    TabRow(tab: tab, isActive: tab.id == model.activeID)
-                        .contentShape(Rectangle())
-                        .onTapGesture { model.switchTo(tab); dismiss() }
-                }
-                .onDelete { offsets in
-                    offsets.map { model.tabs[$0] }.forEach(model.close)
-                }
+        let index = tabs.firstIndex { $0.id == activeID } ?? 0
+        // With many tabs, show a window of dots around the current one.
+        let start = max(0, min(index - maxDots / 2, tabs.count - maxDots))
+        let shown = Array(tabs[start..<min(tabs.count, start + maxDots)])
+        HStack(spacing: 4) {
+            ForEach(shown) { t in
+                Capsule()
+                    .fill(t.id == activeID ? color : DockColors.muted.opacity(0.45))
+                    .frame(width: t.id == activeID ? 16 : 6, height: 6)
             }
-            .navigationTitle("\(model.tabs.count) Tabs")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { model.newTab(); dismiss() } label: { Image(systemName: "plus") }
-                }
-                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
+            if tabs.count > maxDots {
+                Text("\(tabs.count)").font(.system(size: 10, weight: .semibold)).foregroundStyle(DockColors.muted)
             }
         }
+        .animation(.snappy, value: activeID)
+        .frame(minWidth: 30)
+        .frame(height: 44)
+        .padding(.horizontal, 6)
+        .contentShape(Rectangle())
     }
 }
 
-struct TabRow: View {
-    @ObservedObject var tab: BrowserTab
-    let isActive: Bool
+/// A ring that fills as files download. Tap it to see your downloads.
+struct DownloadRing: View {
+    @ObservedObject var downloads: DownloadStore
+    let color: Color
+    let action: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(tab.title.isEmpty ? "New Tab" : tab.title).lineLimit(1)
-                .fontWeight(isActive ? .semibold : .regular)
-            if let host = tab.url?.host {
-                Text(host).font(.caption).foregroundStyle(.secondary)
+        Button(action: action) {
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                let active = downloads.items.filter { $0.state == .downloading }
+                let total = active.reduce(Int64(0)) { $0 + max(0, $1.total) }
+                let got = active.reduce(Int64(0)) { $0 + $1.received }
+                let fraction = active.isEmpty ? 1 : (total > 0 ? Double(got) / Double(total) : 0.25)
+                ZStack {
+                    Circle().stroke(DockColors.hover, lineWidth: 2)
+                    Circle().trim(from: 0, to: fraction)
+                        .stroke(active.isEmpty ? .clear : color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Image(systemName: "arrow.down").font(.system(size: 10, weight: .bold)).foregroundStyle(DockColors.ink)
+                }
+                .frame(width: 22, height: 22)
             }
+            .frame(width: 38, height: 38)
+            .contentShape(Circle())
         }
-        .listRowBackground(isActive ? Color.accentColor.opacity(0.12) : nil)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Downloads")
     }
 }
 
-// MARK: - Bookmarks
+// MARK: - Colors (the same palette as the desktop dock)
 
-struct BookmarksSheet: View {
-    @ObservedObject var model: BrowserModel
-    @Environment(\.dismiss) private var dismiss
+enum DockColors {
+    static let cap = dynamic(light: 0xFFFFFF, dark: 0x25272C)
+    static let ink = dynamic(light: 0x16181D, dark: 0xECEDEF)
+    static let muted = dynamic(light: 0x8A8F98, dark: 0x8E939C)
+    static let hover = dynamic(light: 0xF0F1F3, dark: 0x2F3237)
+    static let window = dynamic(light: 0xFFFFFF, dark: 0x16181D)
+    static let hairline = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor.white.withAlphaComponent(0.1) : UIColor.black.withAlphaComponent(0.12) })
+    static let rest = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor(white: 0.93, alpha: 0.6) : UIColor(red: 22 / 255, green: 24 / 255, blue: 29 / 255, alpha: 0.55) })
+    static let restRim = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor.black.withAlphaComponent(0.45) : UIColor.white.withAlphaComponent(0.75) })
 
-    var body: some View {
-        NavigationStack {
-            List {
-                if let tab = model.active, tab.url?.scheme?.hasPrefix("http") == true {
-                    Section {
-                        Button {
-                            model.toggleBookmark(for: tab)
-                        } label: {
-                            model.isBookmarked(tab.url)
-                                ? Label("Remove Bookmark for This Page", systemImage: "star.slash")
-                                : Label("Add Bookmark", systemImage: "star")
-                        }
-                    }
-                }
-                Section("Bookmarks") {
-                    if model.bookmarks.isEmpty {
-                        Text("No bookmarks yet").foregroundStyle(.secondary)
-                    }
-                    ForEach(model.bookmarks) { bookmark in
-                        Button {
-                            model.navigate(bookmark.url.absoluteString)
-                            dismiss()
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(bookmark.title).foregroundStyle(.primary).lineLimit(1)
-                                Text(bookmark.url.host ?? "").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .onDelete { model.bookmarks.remove(atOffsets: $0) }
-                    .onMove { model.bookmarks.move(fromOffsets: $0, toOffset: $1) }
-                }
-            }
-            .navigationTitle("Bookmarks")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { EditButton() }
-                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
-            }
-        }
+    private static func dynamic(light: UInt32, dark: UInt32) -> Color {
+        Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })
+    }
+
+    /// Use the site's brand color only if it stands out against the capsule; otherwise ink.
+    static func usable(_ color: UIColor?, dark: Bool) -> Color {
+        guard let color else { return ink }
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard color.getRed(&r, green: &g, blue: &b, alpha: &a), a > 0.5 else { return ink }
+        func lin(_ c: CGFloat) -> CGFloat { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        let l = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        let capsule: CGFloat = dark ? 0.02 : 1
+        let contrast = (max(l, capsule) + 0.05) / (min(l, capsule) + 0.05)
+        return contrast >= 2.2 ? Color(uiColor: color) : ink
+    }
+}
+
+extension UIColor {
+    convenience init(hex: UInt32) {
+        self.init(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                  blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
     }
 }
