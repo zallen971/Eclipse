@@ -25,8 +25,18 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
   from **History → Clear History…** (Ctrl/Cmd+Shift+Delete).
 - **Find in page:** Ctrl/Cmd+F turns the capsule into a search field with a match count. Enter / Shift+Enter
   (or Ctrl/Cmd+G / Shift+G) move between matches; Esc closes it.
-- **Downloads** go straight to your Downloads folder (a number is added if the name is taken). A ring in
-  the capsule shows progress; click it to see the list, open the folder or cancel.
+- **Library menu:** the four-square button in the capsule opens one panel with three tabs:
+  - **Bookmarks:** search your bookmarks, click to open (Ctrl/Cmd-click or middle-click for a new tab),
+    or remove one with its ×. Shortcut: Ctrl/Cmd+Shift+O.
+  - **Downloads:** files go straight to your Downloads folder (a number is added if the name is taken).
+    While something downloads, a progress ring appears in the capsule; click it to jump here. Open a
+    file, show it in its folder, or cancel. Shortcut: Ctrl+J (Mac: Cmd+Shift+J).
+  - **Extensions:** click an extension to open its popup, use the switch to turn it off or on, and the
+    ⋯ button for its options or to remove it. **Get extensions** opens the Chrome Web Store, where
+    **Add to Chrome** installs into this browser after showing what the extension will be able to do.
+    **Load from folder…** adds an unpacked extension (for developers). Extensions can also add items
+    to the right-click menu.
+  Click back into the page or press Esc to close the menu.
 - The three small dots at the left of the capsule close, minimize and maximize the window. Drag the
   capsule to move the window.
 - The address shows just the site (e.g. `github.com`) until you click it.
@@ -40,7 +50,15 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
 
 Desktop shortcuts (Cmd on Mac, Ctrl elsewhere): **T** new tab · **W** close tab · **L** address ·
 **R** reload · **D** bookmark · **F** find · **G / Shift+G** next/previous match · **+ / − / 0** zoom ·
-**Ctrl+Tab** next tab · **Alt+←/→** (Mac: **Cmd+[ / ]**) back/forward · **Shift+Delete** clear history.
+**Ctrl+Tab** next tab · **Alt+←/→** (Mac: **Cmd+[ / ]**) back/forward · **Shift+Delete** clear history ·
+**Shift+O** bookmarks · **Ctrl+J** (Mac: **Cmd+Shift+J**) downloads.
+
+**About extensions.** Support comes from the open-source (MIT) libraries
+[electron-chrome-extensions](https://github.com/samuelmaddock/electron-browser-shell) and electron-chrome-web-store.
+Most popular extensions work, but this is not Chrome: some extension features are missing (for example
+keyboard shortcuts for extensions, Chrome sync, and anything an extension sets up only in
+`chrome.runtime.onInstalled`). Web Store extensions are kept up to date automatically. They are stored in
+the app's data folder under `Extensions`, and which ones are turned off is kept in `extensions.json`.
 
 ## Desktop
 

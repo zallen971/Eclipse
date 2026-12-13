@@ -8,20 +8,24 @@
 //   bottom  the full capsule at the bottom (cursor nearby, editing, or just navigated)
 //   center  the capsule in the middle of the window, as the search field (new tab)
 //   hidden  page is in full-screen (e.g. video)
-// Panels (search suggestions, the tab spread, downloads) rise above the capsule, or drop
+// Panels (search suggestions, the tab spread, the library menu) rise above the capsule, or drop
 // below it when the capsule is in the middle (new tab). The UI reports how tall the open
 // panel is, and the dock view grows by that much, upward or downward.
 const {
   app, BaseWindow, WebContentsView, Menu, ipcMain, dialog, session, shell, clipboard,
-  nativeTheme, screen,
+  nativeTheme, screen, nativeImage,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
+// Chrome extension support (MIT-licensed): extension APIs, and installing from the Chrome Web Store.
+const { ElectronChromeExtensions } = require('electron-chrome-extensions');
+const { installChromeWebStore, uninstallExtension } = require('electron-chrome-web-store');
 
 // ---- Settings you may want to change ----------------------------------------
 const APP_NAME = 'My Browser';
 const SEARCH_URL = 'https://www.google.com/search?q=';
 const HOME_PAGE = 'newtab'; // 'newtab' or a URL such as 'https://example.com'
+const WEB_STORE_URL = 'https://chromewebstore.google.com/category/extensions';
 // -----------------------------------------------------------------------------
 
 const IS_MAC = process.platform === 'darwin';
@@ -41,6 +45,8 @@ const DOCK = {
 };
 
 app.setName(APP_NAME);
+// Present as plain Chrome: some sites (and the Chrome Web Store) refuse or degrade for "Electron".
+app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|my-browser|MyBrowser|My Browser)\/[^ ]+/g, '');
 
 // ---- Bookmarks (stored as JSON in the user's app-data folder) ---------------
 const bookmarksFile = () => path.join(app.getPath('userData'), 'bookmarks.json');
@@ -82,6 +88,7 @@ function createWindow() {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      session: session.fromPartition('dock-ui'), // kept apart from web pages and extensions
     },
   });
   uiView.setBackgroundColor('#00000000'); // transparent: only the capsule is drawn
@@ -119,6 +126,7 @@ const dock = {
   near: false,        // the cursor is close to the dock
   peekUntil: 0,
   menuOpen: false,
+  popup: false,       // an extension's popup is open
   finding: false,     // find-in-page is open
   panel: 0,           // height of the open panel above the capsule, in px
   restTimer: null,
@@ -156,7 +164,7 @@ function desiredDockMode() {
   const tab = getTab();
   if (!tab) return 'rest';
   if (isNewTabPage(tab)) return 'center';
-  if (dock.editing || dock.finding || dock.panel > 0 || dock.near || dock.menuOpen
+  if (dock.editing || dock.finding || dock.panel > 0 || dock.near || dock.menuOpen || dock.popup
     || Date.now() < dock.peekUntil) return 'bottom';
   if (isErrorPage(tab)) return 'bottom';
   return 'rest';
@@ -389,6 +397,340 @@ function downloadAction(action, id) {
   if (action === 'dlCancel') d.item?.cancel();
 }
 
+// ---- Extensions -------------------------------------------------------------------
+// Chrome extensions run in the same session as web pages. Extensions from the Chrome Web
+// Store live in userData/Extensions (managed by electron-chrome-web-store); extensions loaded
+// from a folder stay where they are. Which ones are turned off is kept in extensions.json.
+let extensions = null; // ElectronChromeExtensions
+const extDir = () => path.join(app.getPath('userData'), 'Extensions');
+const extPrefsFile = () => path.join(app.getPath('userData'), 'extensions.json');
+let extPrefs = { disabled: [], unpacked: [] }; // unpacked: [{ id, path }]
+const extKnown = new Map(); // id -> { id, path, manifest, store }
+const extIcons = new Map(); // `${id}@${version}` -> data URL
+const justInstalled = new Set();
+const sessionExtensions = () => session.defaultSession.extensions || session.defaultSession;
+
+function loadExtPrefs() {
+  try { extPrefs = { disabled: [], unpacked: [], ...JSON.parse(fs.readFileSync(extPrefsFile(), 'utf8')) }; } catch {}
+}
+function saveExtPrefs() {
+  fs.mkdirSync(path.dirname(extPrefsFile()), { recursive: true });
+  fs.writeFileSync(extPrefsFile(), JSON.stringify(extPrefs, null, 2));
+}
+function readManifest(dir) {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')); } catch { return null; }
+}
+function newerVersion(a, b) { // true if version a > b
+  const pa = String(a).split('.').map(Number);
+  const pb = String(b).split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  }
+  return false;
+}
+
+// Find installed extensions without loading them: Extensions/<id>/<version>/manifest.json.
+function discoverExtensions() {
+  let ids = [];
+  try { ids = fs.readdirSync(extDir(), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name); } catch {}
+  for (const id of ids) {
+    let best = null;
+    let versions = [];
+    try { versions = fs.readdirSync(path.join(extDir(), id), { withFileTypes: true }).filter((d) => d.isDirectory()); } catch {}
+    for (const v of versions) {
+      const dir = path.join(extDir(), id, v.name);
+      const manifest = readManifest(dir);
+      if (manifest && (!best || newerVersion(manifest.version, best.manifest.version))) best = { id, path: dir, manifest, store: true };
+    }
+    if (best) extKnown.set(id, best);
+  }
+  for (const u of extPrefs.unpacked) {
+    const manifest = readManifest(u.path);
+    if (manifest && u.id) extKnown.set(u.id, { id: u.id, path: u.path, manifest, store: false });
+  }
+}
+
+async function loadExtension(info) {
+  const ext = await sessionExtensions().loadExtension(info.path);
+  // Manifest V3 extensions run in a service worker; start it so the extension is ready at once.
+  if (ext.manifest.manifest_version === 3 && ext.manifest.background?.service_worker) {
+    await session.defaultSession.serviceWorkers.startWorkerForScope(`chrome-extension://${ext.id}`).catch(() => {});
+  }
+  return ext;
+}
+
+async function setupExtensions() {
+  loadExtPrefs();
+  extensions = new ElectronChromeExtensions({
+    session: session.defaultSession,
+    // chrome.tabs / chrome.windows calls from extensions act on our tabs.
+    createTab: async (details) => {
+      const tab = newTab(details.url || homeUrl(), { activate: details.active !== false });
+      return [tab.view.webContents, win];
+    },
+    selectTab: (wc) => { if (getTab(wc.id)) switchTab(wc.id); },
+    removeTab: (wc) => { if (getTab(wc.id)) closeTab(wc.id); },
+    createWindow: async (details) => {
+      const urls = [].concat(details.url || homeUrl());
+      for (const u of urls) newTab(u);
+      return win;
+    },
+    removeWindow: () => {}, // extensions may not close the browser window
+  });
+  extensions.on('browser-action-popup-created', (popup) => {
+    dock.popup = true;
+    updateDock();
+    const done = () => { dock.popup = false; updateDock(); };
+    if (popup.browserWindow) popup.browserWindow.once('closed', done); else done();
+  });
+
+  sessionExtensions().on('extension-loaded', (_e, ext) => {
+    if (!extKnown.has(ext.id)) {
+      extKnown.set(ext.id, { id: ext.id, path: ext.path, manifest: ext.manifest, store: ext.path.startsWith(extDir()) });
+    } else {
+      Object.assign(extKnown.get(ext.id), { path: ext.path, manifest: ext.manifest }); // e.g. updated
+    }
+    pushExtensions();
+    if (justInstalled.delete(ext.id)) openLibrary('extensions');
+  });
+  sessionExtensions().on('extension-unloaded', () => pushExtensions());
+
+  await installChromeWebStore({
+    session: session.defaultSession,
+    extensionsPath: extDir(),
+    loadExtensions: false, // we load them ourselves, skipping the ones you turned off
+    autoUpdate: true,
+    beforeInstall: confirmInstall,
+  });
+
+  discoverExtensions();
+  for (const info of extKnown.values()) {
+    if (extPrefs.disabled.includes(info.id)) continue;
+    try { await loadExtension(info); } catch (err) { console.error(`Could not load extension ${info.id}:`, err.message); }
+  }
+  pushExtensions();
+}
+
+// Before a web-store install: show what the extension will be able to do, and ask.
+async function confirmInstall({ id, localizedName, manifest, icon }) {
+  const can = describePermissions(manifest);
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'question',
+    buttons: ['Cancel', 'Add extension'], defaultId: 1, cancelId: 0,
+    message: `Add “${localizedName}”?`,
+    detail: can.length ? `It will be able to:\n• ${can.join('\n• ')}` : 'It doesn’t ask for any special access.',
+    ...(icon && !icon.isEmpty() ? { icon: icon.resize({ width: 64 }) } : {}),
+  });
+  if (response !== 1) return { action: 'deny' };
+  extPrefs.disabled = extPrefs.disabled.filter((x) => x !== id);
+  saveExtPrefs();
+  justInstalled.add(id);
+  return { action: 'allow' };
+}
+
+// A plain-language summary of a manifest's permissions (like Chrome's install prompt).
+function describePermissions(m) {
+  const perms = new Set(m.permissions || []);
+  const hosts = [...(m.host_permissions || []), ...(m.permissions || []).filter((p) => /[:/*]/.test(p) || p === '<all_urls>')];
+  for (const cs of m.content_scripts || []) hosts.push(...(cs.matches || []));
+  const out = [];
+  const all = hosts.some((h) => h === '<all_urls>' || /^(\*|https?):\/\/\*\//.test(h));
+  if (all) out.push('Read and change all your data on all websites');
+  else {
+    const sites = new Set(hosts.map((h) => h.replace(/^[^:]+:\/\//, '').split('/')[0].replace(/^\*\./, '')).filter(Boolean));
+    if (sites.size) out.push(`Read and change your data on ${[...sites].slice(0, 3).join(', ')}${sites.size > 3 ? ` and ${sites.size - 3} more` : ''}`);
+  }
+  const map = {
+    tabs: 'Read your browsing history', history: 'Read and change your browsing history',
+    bookmarks: 'Read and change your bookmarks', downloads: 'Manage your downloads',
+    clipboardRead: 'Read data you copy and paste', clipboardWrite: 'Change data you copy and paste',
+    notifications: 'Display notifications', cookies: 'Read and change cookies on sites it can access',
+    geolocation: 'Detect your physical location', management: 'Manage your apps, extensions and themes',
+    privacy: 'Change your privacy-related settings', proxy: 'Change your network settings',
+    nativeMessaging: 'Communicate with cooperating apps on your computer',
+    webRequest: 'Watch the pages you load', declarativeNetRequest: 'Block content on any page',
+  };
+  for (const p of perms) if (map[p] && !out.includes(map[p])) out.push(map[p]);
+  return out;
+}
+
+function extensionDeclares(id, permission) {
+  const ext = sessionExtensions().getExtension(id);
+  if (!ext) return false;
+  const declared = new Set(ext.manifest.permissions || []);
+  const need = { notifications: 'notifications', 'clipboard-read': 'clipboardRead', geolocation: 'geolocation' }[permission];
+  return !!need && declared.has(need);
+}
+
+// Extension names can be placeholders like "__MSG_appName__", filled from _locales.
+function extensionName(info) {
+  const loaded = sessionExtensions().getExtension(info.id);
+  if (loaded?.name && !loaded.name.startsWith('__MSG_')) return loaded.name;
+  const raw = info.manifest.name || info.id;
+  const m = /^__MSG_(\w+)__$/.exec(raw);
+  if (!m) return raw;
+  const locales = [app.getLocale().replace('-', '_'), app.getLocale().split('-')[0], info.manifest.default_locale, 'en'].filter(Boolean);
+  for (const loc of locales) {
+    try {
+      const msgs = JSON.parse(fs.readFileSync(path.join(info.path, '_locales', loc, 'messages.json'), 'utf8'));
+      const key = Object.keys(msgs).find((k) => k.toLowerCase() === m[1].toLowerCase());
+      if (key) return msgs[key].message;
+    } catch {}
+  }
+  return raw;
+}
+
+function extensionIcon(info) {
+  const key = `${info.id}@${info.manifest.version}`;
+  if (extIcons.has(key)) return extIcons.get(key);
+  const m = info.manifest;
+  const action = m.action || m.browser_action || {};
+  let icons = m.icons || (typeof action.default_icon === 'object' ? action.default_icon : null);
+  if (!icons && typeof action.default_icon === 'string') icons = { 32: action.default_icon };
+  let data = null;
+  if (icons) {
+    const sizes = Object.keys(icons).map(Number).sort((a, b) => a - b);
+    const size = sizes.find((s) => s >= 32) || sizes[sizes.length - 1];
+    const file = path.join(info.path, String(icons[size]).replace(/^\//, ''));
+    if (file.startsWith(info.path)) {
+      const img = nativeImage.createFromPath(file);
+      if (!img.isEmpty()) data = img.resize({ width: 32, height: 32, quality: 'best' }).toDataURL();
+    }
+  }
+  extIcons.set(key, data);
+  return data;
+}
+
+function pushExtensions() {
+  if (!uiView || !extensions) return;
+  const state = extensions.api.browserAction.getState();
+  const activeWcId = getTab()?.view.webContents.id;
+  const list = [...extKnown.values()].map((info) => {
+    const m = info.manifest;
+    const action = state.actions.find((a) => a.id === info.id);
+    const badge = action ? (action.tabs[activeWcId]?.text ?? action.text ?? '') : '';
+    return {
+      id: info.id,
+      name: extensionName(info),
+      version: m.version,
+      enabled: !!sessionExtensions().getExtension(info.id),
+      icon: extensionIcon(info),
+      badge: String(badge || '').slice(0, 4),
+      hasAction: !!(m.action || m.browser_action),
+      hasOptions: !!(m.options_ui?.page || m.options_page),
+      store: info.store,
+    };
+  }).sort((a, b) => a.name.localeCompare(b.name));
+  uiView.webContents.send('extensions', list);
+}
+
+// Clicking an extension in the menu: show its popup above the dock, or tell it it was clicked.
+function activateExtension(id, rect) {
+  const info = extKnown.get(id);
+  const tab = getTab();
+  if (!info || !tab || !extensions || !sessionExtensions().getExtension(id)) return;
+  const m = info.manifest;
+  if (!(m.action || m.browser_action)) { openExtensionOptions(id); return; }
+  const v = uiView.getBounds();
+  const r = rect || { x: 0, y: 0, width: v.width, height: 46 };
+  extensions.api.browserAction.activateClick({
+    eventType: 'click',
+    extensionId: id,
+    tabId: tab.view.webContents.id,
+    anchorRect: { x: Math.round(v.x + r.x), y: Math.round(v.y + r.y), width: Math.round(r.width), height: Math.round(r.height) },
+    alignment: dock.mode === 'center' ? 'bottom' : 'top',
+  });
+}
+
+function openExtensionOptions(id) {
+  const m = extKnown.get(id)?.manifest;
+  const page = m?.options_ui?.page || m?.options_page;
+  if (page && sessionExtensions().getExtension(id)) newTab(`chrome-extension://${id}/${page.replace(/^\//, '')}`);
+}
+
+async function setExtensionEnabled(id, enabled) {
+  const info = extKnown.get(id);
+  if (!info) return;
+  extPrefs.disabled = extPrefs.disabled.filter((x) => x !== id);
+  if (enabled) {
+    saveExtPrefs();
+    if (!sessionExtensions().getExtension(id)) {
+      try { await loadExtension(info); } catch (err) { dialog.showErrorBox('Couldn’t turn on the extension', err.message); }
+    }
+  } else {
+    extPrefs.disabled.push(id);
+    saveExtPrefs();
+    if (sessionExtensions().getExtension(id)) sessionExtensions().removeExtension(id);
+  }
+  pushExtensions();
+}
+
+function showExtensionMenu(id) {
+  const info = extKnown.get(id);
+  if (!info) return;
+  const name = extensionName(info);
+  dock.menuOpen = true;
+  Menu.buildFromTemplate([
+    { label: 'Options', enabled: !!(info.manifest.options_ui?.page || info.manifest.options_page) && !!sessionExtensions().getExtension(id), click: () => openExtensionOptions(id) },
+    ...(info.store ? [{ label: 'View in Chrome Web Store', click: () => newTab(`https://chromewebstore.google.com/detail/${id}`) }] : []),
+    { type: 'separator' },
+    { label: `Remove “${name}”…`, click: () => removeExtension(id) },
+  ]).popup({ callback: () => { dock.menuOpen = false; updateDock(); uiView?.webContents.focus(); } });
+}
+
+async function removeExtension(id) {
+  const info = extKnown.get(id);
+  if (!info) return;
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'question', buttons: ['Cancel', 'Remove'], defaultId: 0, cancelId: 0,
+    message: `Remove “${extensionName(info)}”?`,
+    detail: info.store ? 'It will be deleted from this browser.' : 'It will be removed from this browser. Its folder on your computer is not deleted.',
+  });
+  uiView?.webContents.focus();
+  if (response !== 1) return;
+  if (info.store) {
+    await uninstallExtension(id, { session: session.defaultSession, extensionsPath: extDir() }).catch((err) => console.error(err));
+  } else if (sessionExtensions().getExtension(id)) {
+    sessionExtensions().removeExtension(id);
+  }
+  extPrefs.disabled = extPrefs.disabled.filter((x) => x !== id);
+  extPrefs.unpacked = extPrefs.unpacked.filter((u) => u.id !== id);
+  saveExtPrefs();
+  extKnown.delete(id);
+  pushExtensions();
+}
+
+// For developers, or extensions that aren't in the Chrome Web Store.
+async function loadUnpackedExtension() {
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    title: 'Choose an extension folder', buttonLabel: 'Add Extension', properties: ['openDirectory'],
+  });
+  uiView?.webContents.focus();
+  if (canceled || !filePaths[0]) return;
+  const dir = filePaths[0];
+  const manifest = readManifest(dir);
+  if (!manifest) { dialog.showErrorBox('That folder isn’t an extension', 'An extension folder contains a file named manifest.json.'); return; }
+  try {
+    const known = extPrefs.unpacked.find((u) => u.path === dir);
+    if (known && sessionExtensions().getExtension(known.id)) sessionExtensions().removeExtension(known.id); // reload it
+    const ext = await loadExtension({ path: dir });
+    extKnown.set(ext.id, { id: ext.id, path: dir, manifest: ext.manifest, store: false });
+    extPrefs.unpacked = extPrefs.unpacked.filter((u) => u.path !== dir).concat({ id: ext.id, path: dir });
+    extPrefs.disabled = extPrefs.disabled.filter((x) => x !== ext.id);
+    saveExtPrefs();
+    pushExtensions();
+  } catch (err) {
+    dialog.showErrorBox('Couldn’t load the extension', err.message);
+  }
+}
+
+// Open the library menu (bookmarks, downloads, extensions) from a shortcut or the app menu.
+function openLibrary(tab) {
+  if (!uiView) return;
+  uiView.webContents.focus();
+  uiView.webContents.send('library-open', tab);
+}
+
 // ---- Find in page --------------------------------------------------------------
 function openFind() {
   const tab = getTab();
@@ -499,6 +841,7 @@ function newTab(url = homeUrl(), { activate = true } = {}) {
 
   wc.on('context-menu', (_e, params) => showPageContextMenu(wc, params));
 
+  extensions?.addTab(wc, win);
   wc.loadURL(url);
   if (activate) switchTab(tab.id);
   else pushState();
@@ -511,6 +854,7 @@ function switchTab(id) {
   if (id !== activeId) stopFind({ focusPage: false });
   activeId = id;
   for (const t of tabs) t.view.setVisible(t.id === id);
+  extensions?.selectTab(tab.view.webContents);
   pushState();
   updateDock();
   if (isNewTabPage(tab)) {
@@ -526,6 +870,7 @@ function closeTab(id = activeId) {
   if (i === -1) return;
   const [tab] = tabs.splice(i, 1);
   win.contentView.removeChildView(tab.view);
+  extensions?.removeTab(tab.view.webContents);
   tab.view.webContents.close();
   if (tabs.length === 0) { win.close(); return; }
   if (activeId === id) switchTab(tabs[Math.min(i, tabs.length - 1)].id);
@@ -636,9 +981,32 @@ function removeBookmark(url) {
 function bookmarksChanged() {
   saveBookmarks();
   pushState();
+  pushBookmarks();
   for (const t of tabs) {
     if (t.view.webContents.getURL() === NEWTAB_URL) showFavorites(t.view.webContents);
   }
+}
+
+// The library menu lists bookmarks, with the site icon remembered from history.
+function pushBookmarks() {
+  const icons = new Map(history.filter((h) => h.favicon).map((h) => [h.url, h.favicon]));
+  const originIcon = (url) => {
+    try {
+      const origin = new URL(url).origin;
+      return history.find((h) => h.favicon && h.url.startsWith(origin))?.favicon || null;
+    } catch { return null; }
+  };
+  uiView?.webContents.send('bookmarks', bookmarks.map((b) => ({
+    title: b.title, url: b.url, favicon: icons.get(b.url) || originIcon(b.url),
+  })));
+}
+
+function openUrl(url, { inNewTab = false } = {}) {
+  if (!/^https?:/i.test(String(url))) return;
+  const tab = getTab();
+  if (inNewTab || !tab) { newTab(url, { activate: !inNewTab }); return; }
+  tab.view.webContents.loadURL(url);
+  tab.view.webContents.focus();
 }
 
 // The new-tab page shows bookmarks as favorites. It has no access to Node or IPC,
@@ -723,6 +1091,14 @@ ipcMain.on('ui', (event, action, arg) => {
     }
     case 'findStop': stopFind(); break;
     case 'dlOpen': case 'dlShow': case 'dlCancel': case 'dlClear': downloadAction(action, arg); break;
+    case 'menuOpened': pushBookmarks(); pushDownloads(true); pushExtensions(); break;
+    case 'openUrl': openUrl(arg?.url, { inNewTab: !!arg?.newTab }); break;
+    case 'removeBookmark': removeBookmark(String(arg)); break;
+    case 'extActivate': activateExtension(String(arg?.id), arg?.rect); break;
+    case 'extToggle': setExtensionEnabled(String(arg?.id), !!arg?.enabled); break;
+    case 'extMenu': showExtensionMenu(String(arg)); break;
+    case 'extGet': newTab(WEB_STORE_URL); break;
+    case 'extLoadUnpacked': loadUnpackedExtension(); break;
     case 'winMaximize': if (win) { if (win.isMaximized()) win.unmaximize(); else win.maximize(); } break;
   }
 });
@@ -771,6 +1147,8 @@ function showPageContextMenu(wc, p) {
       { type: 'separator' },
     );
   }
+  const extItems = extensions ? extensions.getContextMenuItems(wc, p) : [];
+  if (extItems.length) items.push(...extItems, { type: 'separator' });
   items.push(
     { label: 'Back', enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() },
     { label: 'Forward', enabled: wc.navigationHistory.canGoForward(), click: () => wc.navigationHistory.goForward() },
@@ -822,6 +1200,9 @@ function buildMenu() {
         { type: 'separator' },
         { label: 'Developer Tools', accelerator: IS_MAC ? 'Alt+Cmd+I' : 'Ctrl+Shift+I', click: () => getTab()?.view.webContents.toggleDevTools() },
         { role: 'togglefullscreen' },
+        { type: 'separator' },
+        { id: 'show-downloads', label: 'Downloads', accelerator: IS_MAC ? 'Cmd+Shift+J' : 'Ctrl+J', click: () => openLibrary('downloads') },
+        { id: 'show-extensions', label: 'Extensions', click: () => openLibrary('extensions') },
       ],
     },
     {
@@ -837,7 +1218,10 @@ function buildMenu() {
     },
     {
       label: 'Bookmarks',
-      submenu: [{ label: 'Bookmark This Page', accelerator: 'CmdOrCtrl+D', click: toggleBookmark }],
+      submenu: [
+        { label: 'Bookmark This Page', accelerator: 'CmdOrCtrl+D', click: toggleBookmark },
+        { id: 'show-bookmarks', label: 'Show Bookmarks', accelerator: 'CmdOrCtrl+Shift+O', click: () => openLibrary('bookmarks') },
+      ],
     },
     {
       label: 'History',
@@ -857,6 +1241,8 @@ function setupPermissions() {
     if (ALWAYS_OK.has(permission)) return callback(true);
     let origin = '';
     try { origin = new URL(details.requestingUrl || wc.getURL()).origin; } catch { return callback(false); }
+    // Extensions get what their manifest declared (approved when they were added); nothing else.
+    if (origin.startsWith('chrome-extension://')) return callback(extensionDeclares(origin.slice(19), permission));
     const key = `${origin}|${permission}`;
     if (decisions.has(key)) return callback(decisions.get(key));
     const label = { media: 'use your camera/microphone', geolocation: 'know your location', notifications: 'show notifications', 'clipboard-read': 'read your clipboard' }[permission] || `use "${permission}"`;
@@ -873,6 +1259,7 @@ app.whenReady().then(() => {
   loadHistory();
   setupPermissions();
   setupDownloads();
+  setupExtensions().catch((err) => console.error('Extensions failed to start:', err));
   buildMenu();
   createWindow();
   app.on('activate', () => { if (!win) createWindow(); });

@@ -7,11 +7,36 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body data-mode="rest">
-  <!-- Panels rise above the capsule: search suggestions, the tab spread, or downloads. -->
+  <!-- Panels rise above the capsule: search suggestions, the tab spread, or the library. -->
   <div id="panel" hidden>
     <div id="suggest" role="listbox" aria-label="Suggestions"></div>
     <div id="spread" aria-label="Open tabs"></div>
-    <div id="downloads" aria-label="Downloads"></div>
+
+    <!-- The library: bookmarks, downloads and extensions, one tab each. -->
+    <div id="library" aria-label="Library">
+      <div id="libtabs" role="tablist" aria-label="Library">
+        <button role="tab" id="lt-bookmarks" data-tab="bookmarks" aria-controls="lib-bookmarks">Bookmarks</button>
+        <button role="tab" id="lt-downloads" data-tab="downloads" aria-controls="lib-downloads">Downloads</button>
+        <button role="tab" id="lt-extensions" data-tab="extensions" aria-controls="lib-extensions">Extensions</button>
+      </div>
+      <section id="lib-bookmarks" role="tabpanel" aria-labelledby="lt-bookmarks">
+        <label class="libsearch">
+          <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3 3"/></svg>
+          <input id="bmsearch" type="text" spellcheck="false" autocomplete="off" placeholder="Search bookmarks" aria-label="Search bookmarks">
+        </label>
+        <div id="bmlist" class="liblist"></div>
+      </section>
+      <section id="lib-downloads" role="tabpanel" aria-labelledby="lt-downloads">
+        <div id="downloads" class="liblist"></div>
+      </section>
+      <section id="lib-extensions" role="tabpanel" aria-labelledby="lt-extensions">
+        <div id="extlist" class="liblist"></div>
+        <div class="libfoot">
+          <button id="extload" class="textbtn">Load from folder…</button>
+          <button id="extget" class="textbtn strong">Get extensions</button>
+        </div>
+      </section>
+    </div>
   </div>
 
   <!-- The floating dock. At rest it is a short line; awake, a capsule. -->
@@ -64,6 +89,12 @@
         <circle class="progress" cx="12" cy="12" r="9.5" pathLength="100"/>
         <path class="arrow" d="M12 7.5v8m-3.25-3.25L12 15.5l3.25-3.25"/>
       </svg>
+    </button>
+
+    <!-- The library: bookmarks, downloads and extensions. -->
+    <button id="more" class="icon" aria-label="Bookmarks, downloads and extensions" title="Bookmarks, downloads and extensions"
+            aria-haspopup="dialog" aria-expanded="false">
+      <svg viewBox="0 0 16 16"><rect x="2.75" y="2.75" width="4.25" height="4.25" rx="1.2"/><rect x="9" y="2.75" width="4.25" height="4.25" rx="1.2"/><rect x="2.75" y="9" width="4.25" height="4.25" rx="1.2"/><rect x="9" y="9" width="4.25" height="4.25" rx="1.2"/></svg>
     </button>
 
     <div id="dots" role="tablist" aria-label="Tabs"></div>

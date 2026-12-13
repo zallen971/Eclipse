@@ -12,6 +12,8 @@ let lastState = null;
 let previewing = false;
 const thumbs = new Map(); // tab id -> snapshot (data URL)
 let downloads = [];
+let bookmarks = [];
+let extensions = [];
 
 // ---- Small helpers ----
 function el(tag, cls, text) {
@@ -31,6 +33,7 @@ const ICON_SEARCH = '<svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.25"/><p
 const ICON_GLOBE = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5c1.6 1.6 2.3 3.4 2.3 5.5S9.6 11.9 8 13.5C6.4 11.9 5.7 10.1 5.7 8S6.4 4.1 8 2.5"/></svg>';
 const ICON_X = '<svg viewBox="0 0 16 16"><path d="m5 5 6 6m0-6-6 6"/></svg>';
 const ICON_FOLDER = '<svg viewBox="0 0 16 16"><path d="M2.5 4.5h4l1.5 1.5h5.5v6.5h-11z"/></svg>';
+const ICON_DOTS = '<svg viewBox="0 0 16 16"><circle cx="3.5" cy="8" r=".9"/><circle cx="8" cy="8" r=".9"/><circle cx="12.5" cy="8" r=".9"/></svg>';
 
 function siteName(url) {
   if (!url) return '';
@@ -98,7 +101,8 @@ $('reload').onclick = () => send(lastState?.active?.loading ? 'stop' : 'reload')
 $('winclose').onclick = () => send('winClose');
 $('winmin').onclick = () => send('winMinimize');
 $('winmax').onclick = () => send('winMaximize');
-$('dl').onclick = () => (panel === 'downloads' ? closePanel() : openPanel('downloads'));
+$('dl').onclick = () => toggleLibrary('downloads');
+$('more').onclick = () => toggleLibrary();
 
 // ---- Panels (one at a time) rise above the capsule ----
 let panel = null;
@@ -110,8 +114,9 @@ function openPanel(kind) {
   panelEl.dataset.kind = kind;
   if (kind === 'suggest') renderSuggest();
   if (kind === 'spread') { renderSpread(); if (changed) send('spreadOpen'); }
-  if (kind === 'downloads') renderDownloads();
+  if (kind === 'library') { renderLibrary(); if (changed) send('menuOpened'); }
   panelEl.hidden = false;
+  syncMoreButton();
   address.setAttribute('aria-expanded', String(kind === 'suggest'));
   reportPanel();
   requestAnimationFrame(() => requestAnimationFrame(() => panelEl.classList.add('show')));
@@ -120,6 +125,8 @@ function closePanel(kind, { now = false } = {}) {
   if (!panel || (kind && panel !== kind)) return;
   panel = null;
   address.setAttribute('aria-expanded', 'false');
+  syncMoreButton();
+  bmSearch.value = ''; // the next time the library opens, show every bookmark
   panelEl.classList.remove('show');
   clearTimeout(panelCloseTimer);
   const finish = () => { if (!panel) { panelEl.hidden = true; send('panel', 0); } };
@@ -343,17 +350,21 @@ function fileGlyph(name) {
   g.querySelector('text').textContent = name.includes('.') ? ext : '';
   return g;
 }
+// The ring shows while files download, and for a few seconds after the last one finishes.
+let dlHideTimer = null;
 on('downloads', (list) => {
   downloads = list;
   const btn = $('dl');
-  btn.hidden = list.length === 0;
   const active = list.filter((d) => d.state === 'progressing');
+  clearTimeout(dlHideTimer);
+  if (active.length) btn.hidden = false;
+  else if (!btn.hidden) dlHideTimer = setTimeout(() => { btn.hidden = true; }, 4000);
   const total = active.reduce((a, d) => a + (d.total || 0), 0);
   const got = active.reduce((a, d) => a + (d.received || 0), 0);
   btn.classList.toggle('idle', active.length === 0);
   btn.querySelector('.progress').style.strokeDashoffset = String(total ? 100 - (got / total) * 100 : 75);
   btn.title = active.length ? `Downloading ${active.length === 1 ? active[0].name : `${active.length} files`}` : 'Downloads';
-  if (panel === 'downloads') { if (list.length) renderDownloads(); else closePanel('downloads'); }
+  if (panel === 'library' && libTab === 'downloads') renderDownloads();
 });
 function renderDownloads() {
   const box = $('downloads');
@@ -391,6 +402,10 @@ function renderDownloads() {
     }
     return row;
   });
+  if (!rows.length) {
+    box.replaceChildren(emptyState('No downloads yet', 'Files you download are saved to your Downloads folder and listed here.'));
+    return;
+  }
   const foot = el('div', 'dlfoot');
   if (downloads.some((d) => d.state !== 'progressing')) {
     const clear = el('button', 'textbtn', 'Clear list');
@@ -399,10 +414,160 @@ function renderDownloads() {
   }
   box.replaceChildren(...rows, foot);
 }
-// Close the downloads panel when the pointer leaves the dock.
-panelEl.addEventListener('mouseleave', () => {
-  if (panel === 'downloads') setTimeout(() => { if (panel === 'downloads' && !panelEl.matches(':hover') && !$('dl').matches(':hover')) closePanel('downloads'); }, 600);
+
+// ---- The library: bookmarks, downloads and extensions ----
+let libTab = 'bookmarks';
+let libHold = false; // a native menu or dialog is open on top; don't close on blur
+const libTabs = ['bookmarks', 'downloads', 'extensions'];
+
+function syncMoreButton() {
+  $('more').classList.toggle('open', panel === 'library');
+  $('more').setAttribute('aria-expanded', String(panel === 'library'));
+}
+function toggleLibrary(tab) {
+  if (panel === 'library' && (!tab || tab === libTab)) { closePanel('library'); return; }
+  openLibrary(tab);
+}
+function openLibrary(tab) {
+  if (tab) libTab = tab;
+  openPanel('library');
+  if (libTab === 'bookmarks' && tab) $('bmsearch').focus();
+}
+on('library-open', (tab) => openLibrary(tab || libTab));
+
+function renderLibrary() {
+  for (const t of libTabs) {
+    const b = $(`lt-${t}`);
+    b.setAttribute('aria-selected', String(t === libTab));
+    b.tabIndex = t === libTab ? 0 : -1;
+    $(`lib-${t}`).classList.toggle('on', t === libTab);
+  }
+  if (libTab === 'bookmarks') renderBookmarks();
+  if (libTab === 'downloads') renderDownloads();
+  if (libTab === 'extensions') renderExtensions();
+}
+for (const t of libTabs) {
+  const b = $(`lt-${t}`);
+  b.onclick = () => { libTab = t; renderLibrary(); };
+  b.onkeydown = (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    libTab = libTabs[(libTabs.indexOf(libTab) + (e.key === 'ArrowRight' ? 1 : 2)) % 3];
+    renderLibrary();
+    $(`lt-${libTab}`).focus();
+  };
+}
+// Like a popover: close when you click back into the page, or press Esc.
+window.addEventListener('blur', () => { if (panel === 'library' && !libHold) closePanel('library'); });
+window.addEventListener('focus', () => { libHold = false; });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && panel === 'library') { e.preventDefault(); closePanel('library'); send('focusPage'); }
 });
+
+function emptyState(title, text) {
+  const box = el('div', 'empty');
+  box.append(el('b', null, title), el('span', null, text));
+  return box;
+}
+
+// Bookmarks
+const bmSearch = $('bmsearch');
+on('bookmarks', (list) => { bookmarks = list; if (panel === 'library' && libTab === 'bookmarks') renderBookmarks(); });
+bmSearch.addEventListener('input', () => renderBookmarks());
+bmSearch.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); $('bmlist').querySelector('.bmrow')?.click(); }
+  if (e.key === 'ArrowDown') { e.preventDefault(); $('bmlist').querySelector('.bmrow')?.focus(); }
+});
+function renderBookmarks() {
+  const box = $('bmlist');
+  const q = bmSearch.value.trim().toLowerCase();
+  if (!bookmarks.length) {
+    box.replaceChildren(emptyState('No bookmarks yet', 'Click the star in the dock to save the page you’re on.'));
+    return;
+  }
+  const words = q.split(/\s+/).filter(Boolean);
+  const shown = [...bookmarks].reverse() // newest first
+    .filter((b) => words.every((w) => (b.title + ' ' + b.url).toLowerCase().includes(w)));
+  if (!shown.length) { box.replaceChildren(emptyState('No matches', `No bookmarks match “${bmSearch.value.trim()}”.`)); return; }
+  box.replaceChildren(...shown.map((b) => {
+    const row = el('div', 'bmrow');
+    row.tabIndex = 0;
+    row.role = 'link';
+    const ic = el('span', 'ic');
+    ic.append(siteIcon(b.favicon, siteName(b.url)));
+    const title = el('span', 't');
+    title.append(highlight(b.title || siteName(b.url), q));
+    const url = el('span', 'u');
+    url.append(highlight(bareUrl(b.url), q));
+    const x = el('button', 'icon');
+    x.title = 'Remove bookmark';
+    x.setAttribute('aria-label', `Remove bookmark ${b.title}`);
+    x.append(svg(ICON_X));
+    x.onclick = (e) => { e.stopPropagation(); send('removeBookmark', b.url); };
+    row.append(ic, title, url, x);
+    const open = (newTab) => {
+      if (!newTab) closePanel('library', { now: true });
+      send('openUrl', { url: b.url, newTab });
+    };
+    row.onclick = (e) => open(e.ctrlKey || e.metaKey);
+    row.onauxclick = (e) => { if (e.button === 1) open(true); };
+    row.onkeydown = (e) => {
+      if (e.key === 'Enter') open(e.ctrlKey || e.metaKey);
+      if (e.key === 'ArrowDown') { e.preventDefault(); row.nextElementSibling?.focus(); }
+      if (e.key === 'ArrowUp') { e.preventDefault(); (row.previousElementSibling || bmSearch).focus(); }
+    };
+    return row;
+  }));
+}
+
+// Extensions
+on('extensions', (list) => { extensions = list; if (panel === 'library' && libTab === 'extensions') renderExtensions(); });
+$('extget').onclick = () => { closePanel('library', { now: true }); send('extGet'); };
+$('extload').onclick = () => { libHold = true; send('extLoadUnpacked'); };
+function renderExtensions() {
+  const box = $('extlist');
+  if (!extensions.length) {
+    box.replaceChildren(emptyState('No extensions yet', 'Add ad blockers, password managers and more from the Chrome Web Store.'));
+    return;
+  }
+  box.replaceChildren(...extensions.map((x) => {
+    const row = el('div', 'extrow' + (x.enabled ? '' : ' off'));
+    const run = el('button', 'run');
+    run.disabled = !x.enabled || (!x.hasAction && !x.hasOptions);
+    run.title = !x.enabled ? '' : x.hasAction ? `Open ${x.name}` : 'Options';
+    const eic = el('span', 'eic');
+    eic.append(siteIcon(x.icon, x.name));
+    if (x.enabled && x.badge) eic.append(el('span', 'badge', x.badge));
+    const meta = el('span', 'meta');
+    meta.append(el('span', 'name', x.name));
+    const sub = !x.enabled ? 'Off' : x.store ? `Version ${x.version}` : 'Loaded from a folder';
+    meta.append(el('span', 'sub', sub));
+    run.append(eic, meta);
+    run.onclick = () => {
+      // Tell main where the capsule is first, so the popup lines up with it, then close the menu.
+      const r = capsule.getBoundingClientRect();
+      send('extActivate', { id: x.id, rect: { x: r.x, y: r.y, width: r.width, height: r.height } });
+      closePanel('library', { now: true });
+    };
+    const more = el('button', 'icon more');
+    more.title = 'More';
+    more.setAttribute('aria-label', `More options for ${x.name}`);
+    more.append(svg(ICON_DOTS));
+    more.onclick = () => { libHold = true; send('extMenu', x.id); };
+    const sw = el('button', 'switch');
+    sw.role = 'switch';
+    sw.setAttribute('aria-checked', String(x.enabled));
+    sw.setAttribute('aria-label', `${x.name} on`);
+    sw.title = x.enabled ? 'Turn off' : 'Turn on';
+    sw.onclick = () => {
+      x.enabled = !x.enabled; // show it at once; main confirms with a fresh list
+      renderExtensions();
+      send('extToggle', { id: x.id, enabled: x.enabled });
+    };
+    row.append(run, more, sw);
+    return row;
+  }));
+}
 
 // ---- Dock mode and state ----
 on('focus-address', () => { address.focus(); address.select(); });

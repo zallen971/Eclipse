@@ -53,5 +53,9 @@
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0"
   },
-  "desktopName": "my-browser.desktop"
+  "desktopName": "my-browser.desktop",
+  "dependencies": {
+    "electron-chrome-extensions": "4.10.0",
+    "electron-chrome-web-store": "0.13.0"
+  }
 }
