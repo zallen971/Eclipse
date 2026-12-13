@@ -190,10 +190,13 @@ function showImportResult(r) {
   $('import-status').hidden = !!r.error;
   if (r.error) return;
   const n = (k) => `${k.toLocaleString()} bookmark${k === 1 ? '' : 's'}`;
-  $('import-status').className = r.added ? 'status ok' : 'status';
-  $('import-status').textContent = r.added
-    ? `Imported ${n(r.added)} from ${r.from}.${r.skipped ? ` ${n(r.skipped)} you already had ${r.skipped === 1 ? 'was' : 'were'} skipped.` : ''}`
-    : `You already have all ${n(r.skipped)} from ${r.from}.`;
+  const moved = r.moved || 0;
+  const parts = [];
+  if (r.added) parts.push(`Imported ${n(r.added)} from ${r.from}.`);
+  if (moved) parts.push(`${r.added ? '' : `From ${r.from}: `}${n(moved)} you already had ${moved === 1 ? 'was' : 'were'} put in ${moved === 1 ? 'its folder' : 'their folders'}.`);
+  if (r.skipped && (r.added || moved)) parts.push(`${n(r.skipped)} you already had ${r.skipped === 1 ? 'was' : 'were'} skipped.`);
+  $('import-status').className = r.added || moved ? 'status ok' : 'status';
+  $('import-status').textContent = parts.length ? parts.join(' ') : `You already have all ${n(r.skipped)} from ${r.from}.`;
 }
 async function runImport(action, arg) {
   const buttons = [$('import-go'), $('import-file')];

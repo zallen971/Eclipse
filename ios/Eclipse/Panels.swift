@@ -251,6 +251,11 @@ struct LibraryPanel: View {
     let onSettings: () -> Void
     let onDone: () -> Void
     @State private var search = ""
+    @State private var folder: [String] = []
+    @State private var naming: Naming?
+    @State private var nameText = ""
+    @State private var deleting: [String]?
+    @State private var openingAll: [String]?
 
     var body: some View {
         VStack(spacing: 8) {
@@ -277,16 +282,69 @@ struct LibraryPanel: View {
             }
         }
         .padding(8)
+        .alert(namingIsRename ? "Rename Folder" : "New Folder",
+               isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } }),
+               presenting: naming) { current in
+            // `presenting`: the buttons get what's being named even if dismissing clears `naming` first.
+            TextField("Folder name", text: $nameText)
+            Button(namingIsRename ? "Rename" : "Create") { finishNaming(current) }
+            Button("Cancel", role: .cancel) { naming = nil }
+        } message: { _ in
+            Text(namingMessage)
+        }
+        .confirmationDialog("Delete the folder “\(deleting?.last ?? "")”?",
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible, presenting: deleting) { path in
+            Button("Delete Folder", role: .destructive) {
+                withAnimation { model.deleteFolder(path) }
+                deleting = nil
+            }
+        } message: { _ in
+            Text("The bookmarks in it will be removed too.")
+        }
     }
 
-    // Bookmarks
+    private var namingIsRename: Bool {
+        if case .rename? = naming { return true }
+        return false
+    }
+    private var namingMessage: String {
+        if case .newFolder(let b, _)? = naming { return "“\(b.title)” will be moved into it." }
+        return ""
+    }
+
+    // Bookmarks: one folder at a time (a bookmark's folder is a path of names; none: the top level).
+    // Searching looks through every folder.
+
+    /// The folder being shown, or the nearest one above it that still exists.
+    private var here: [String] {
+        var f = folder
+        while !f.isEmpty && !model.bookmarks.contains(where: { $0.isIn(f) }) { f.removeLast() }
+        return f
+    }
 
     private var shownBookmarks: [Bookmark] {
         let words = search.lowercased().split(separator: " ").map(String.init)
         return model.bookmarks.reversed().filter { b in // newest first
-            let hay = (b.title + " " + b.url.absoluteString).lowercased()
+            let hay = (b.title + " " + b.url.absoluteString + " " + b.path.joined(separator: " ")).lowercased()
             return words.allSatisfy { hay.contains($0) }
         }
+    }
+
+    struct FolderEntry: Identifiable {
+        let name: String
+        let count: Int
+        var id: String { name }
+    }
+
+    /// The folders inside `here` (by name), with how many bookmarks each holds.
+    private var subfolders: [FolderEntry] {
+        let h = here
+        var counts: [String: Int] = [:]
+        for b in model.bookmarks where b.path.count > h.count && b.isIn(h) { counts[b.path[h.count], default: 0] += 1 }
+        return counts.keys
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            .map { FolderEntry(name: $0, count: counts[$0] ?? 0) }
     }
 
     @ViewBuilder private var bookmarksTab: some View {
@@ -311,32 +369,140 @@ struct LibraryPanel: View {
             .frame(height: 38)
             .background(DockColors.hover, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-            let list = shownBookmarks
             FittedScroll(maxHeight: maxHeight - 110, minHeight: min(200, maxHeight - 110)) {
-                if list.isEmpty {
-                    EmptyPanelState(title: "No matches", text: "No bookmarks match “\(search)”.")
-                } else {
-                    LazyVStack(spacing: 0) {
-                        ForEach(list) { b in
-                            Button { open(b) } label: { BookmarkRow(bookmark: b) }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    Button("Open in New Tab", systemImage: "plus.square.on.square") { open(b, newTab: true) }
-                                    Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = b.url }
-                                    ShareLink(item: b.url) { Label("Share", systemImage: "square.and.arrow.up") }
-                                    Divider()
-                                    Button("Remove Bookmark", systemImage: "star.slash", role: .destructive) {
-                                        withAnimation { model.removeBookmark(b) }
-                                    }
-                                }
+                if !search.isEmpty {
+                    let list = shownBookmarks
+                    if list.isEmpty {
+                        EmptyPanelState(title: "No matches", text: "No bookmarks match “\(search)”.")
+                    } else {
+                        LazyVStack(spacing: 0) {
+                            ForEach(list) { b in bookmarkButton(b, showPath: true) }
                         }
+                    }
+                } else {
+                    let h = here
+                    LazyVStack(spacing: 0) {
+                        if !h.isEmpty { folderHeader(h) }
+                        ForEach(subfolders) { f in folderButton(h + [f.name], count: f.count) }
+                        ForEach(model.bookmarks.reversed().filter { $0.path == h }) { b in bookmarkButton(b, showPath: false) }
+                    }
+                    // A large folder asks first (here, not on the panel, which has its own dialog).
+                    .confirmationDialog("Open \(openingAll.map { p in model.bookmarks.filter { $0.isIn(p) }.count } ?? 0) tabs?",
+                                        isPresented: Binding(get: { openingAll != nil }, set: { if !$0 { openingAll = nil } }),
+                                        titleVisibility: .visible, presenting: openingAll) { path in
+                        Button("Open Tabs") { openAll(path) }
                     }
                 }
             }
-            Text("Touch and hold a bookmark for more.")
+            Text("Touch and hold a bookmark or folder for more.")
                 .font(.system(size: 11)).foregroundStyle(DockColors.muted)
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 2)
+        }
+    }
+
+    private func folderHeader(_ h: [String]) -> some View {
+        Button { withAnimation(.snappy(duration: 0.2)) { folder = Array(h.dropLast()) } } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.backward").font(.system(size: 14, weight: .semibold))
+                Text(h.last ?? "").font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                if h.count > 1 {
+                    Text(h.dropLast().joined(separator: " › ")).font(.system(size: 13)).foregroundStyle(DockColors.muted).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(DockColors.ink)
+            .padding(.horizontal, 12)
+            .frame(height: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(h.count > 1 ? "Back to \(h[h.count - 2])" : "Back to all bookmarks")
+    }
+
+    private func folderButton(_ path: [String], count: Int) -> some View {
+        Button { withAnimation(.snappy(duration: 0.2)) { folder = path } } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "folder").font(.system(size: 15)).foregroundStyle(DockColors.muted).frame(width: 20)
+                Text(path.last ?? "").font(.system(size: 15, weight: .medium)).foregroundStyle(DockColors.ink).lineLimit(1)
+                Text("\(count)").font(.system(size: 13)).foregroundStyle(DockColors.muted)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.forward").font(.system(size: 12, weight: .semibold)).foregroundStyle(DockColors.muted)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(path.last ?? ""), folder, \(count) bookmark\(count == 1 ? "" : "s")")
+        .contextMenu {
+            Button("Open All (\(count)) in New Tabs", systemImage: "plus.square.on.square") {
+                if count > 20 { openingAll = path } else { openAll(path) }
+            }
+            Button("Rename…", systemImage: "pencil") {
+                nameText = path.last ?? ""
+                naming = .rename(path)
+            }
+            Divider()
+            Button("Delete Folder…", systemImage: "trash", role: .destructive) { deleting = path }
+        }
+    }
+
+    private func bookmarkButton(_ b: Bookmark, showPath: Bool) -> some View {
+        Button { open(b) } label: { BookmarkRow(bookmark: b, path: showPath ? b.path : []) }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button("Open in New Tab", systemImage: "plus.square.on.square") { open(b, newTab: true) }
+                Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = b.url }
+                ShareLink(item: b.url) { Label("Share", systemImage: "square.and.arrow.up") }
+                Menu {
+                    Button { model.moveBookmark(b, to: []) } label: {
+                        if b.folder == nil { Label("Bookmarks (top level)", systemImage: "checkmark") } else { Text("Bookmarks (top level)") }
+                    }
+                    ForEach(model.allFolders, id: \.self) { f in
+                        Button { model.moveBookmark(b, to: f) } label: {
+                            if b.path == f { Label(f.joined(separator: " › "), systemImage: "checkmark") } else { Text(f.joined(separator: " › ")) }
+                        }
+                    }
+                    Divider()
+                    Button("New Folder…", systemImage: "folder.badge.plus") {
+                        nameText = ""
+                        naming = .newFolder(b, parent: here)
+                    }
+                } label: {
+                    Label("Move to", systemImage: "folder")
+                }
+                Divider()
+                Button("Remove Bookmark", systemImage: "star.slash", role: .destructive) {
+                    withAnimation { model.removeBookmark(b) }
+                }
+            }
+    }
+
+    private func openAll(_ path: [String]) {
+        for b in model.bookmarks where b.isIn(path) { model.open(b.url, inNewTab: true) }
+        onDone()
+    }
+
+    /// Naming a folder: a new one to move a bookmark into, or renaming one.
+    enum Naming {
+        case newFolder(Bookmark, parent: [String])
+        case rename([String])
+    }
+
+    private func finishNaming(_ current: Naming) {
+        let name = String(nameText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)) // as renameFolder keeps it
+        defer { naming = nil }
+        guard !name.isEmpty else { return }
+        switch current {
+        case .newFolder(let b, let parent):
+            model.moveBookmark(b, to: parent + [name])
+        case .rename(let path):
+            // Still showing the renamed folder (or one inside it)? Follow it.
+            if folder.count >= path.count && Array(folder.prefix(path.count)) == path {
+                folder = Array(path.dropLast()) + [name] + Array(folder.dropFirst(path.count))
+            }
+            model.renameFolder(path, to: name)
         }
     }
 
@@ -384,13 +550,16 @@ func openInFiles(_ url: URL) {
 
 struct BookmarkRow: View {
     let bookmark: Bookmark
+    /// Shown after the address while searching: the folder it's in.
+    var path: [String] = []
 
     var body: some View {
         HStack(spacing: 12) {
             SiteIcon(url: bookmark.url)
             Text(bookmark.title).font(.system(size: 15, weight: .medium)).foregroundStyle(DockColors.ink).lineLimit(1)
                 .layoutPriority(1)
-            Text(bookmark.url.bareString).font(.system(size: 13)).foregroundStyle(DockColors.muted).lineLimit(1)
+            Text(path.isEmpty ? bookmark.url.bareString : "\(bookmark.url.bareString) · \(path.joined(separator: " › "))")
+                .font(.system(size: 13)).foregroundStyle(DockColors.muted).lineLimit(1)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)

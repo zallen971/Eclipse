@@ -104,7 +104,10 @@ $('winmax').onclick = () => send('winMaximize');
 $('dl').onclick = () => toggleLibrary('downloads');
 $('libsettings').onclick = () => { closePanel('library', { now: true }); send('openSettings'); };
 $('bmimport').onclick = () => { closePanel('library', { now: true }); send('openSettings', 'bookmarks'); };
-$('more').onclick = () => toggleLibrary();
+// Pressing the button doesn't take focus from the address field, so the dock doesn't change
+// shape under the pointer; the click then leaves the field and opens the library.
+$('more').onmousedown = (e) => e.preventDefault();
+$('more').onclick = () => { if (document.activeElement === address) address.blur(); toggleLibrary(); };
 
 // ---- Panels (one at a time) rise above the capsule ----
 let panel = null;
@@ -128,7 +131,9 @@ function closePanel(kind, { now = false } = {}) {
   panel = null;
   address.setAttribute('aria-expanded', 'false');
   syncMoreButton();
-  bmSearch.value = ''; // the next time the library opens, show every bookmark
+  bmSearch.value = ''; // the next time the library opens, show every bookmark, from the top
+  bmFolder = [];
+  bmPrompt = null;
   panelEl.classList.remove('show');
   clearTimeout(panelCloseTimer);
   const finish = () => { if (!panel) { panelEl.hidden = true; send('panel', 0); } };
@@ -474,52 +479,185 @@ function emptyState(title, text) {
 
 // Bookmarks
 const bmSearch = $('bmsearch');
-on('bookmarks', (list) => { bookmarks = list; if (panel === 'library' && libTab === 'bookmarks') renderBookmarks(); });
+on('bookmarks', (list) => {
+  bookmarks = list.map((b) => ({ ...b, folder: Array.isArray(b.folder) ? b.folder : [] }));
+  if (panel === 'library' && libTab === 'bookmarks') renderBookmarks();
+});
 bmSearch.addEventListener('input', () => renderBookmarks());
 bmSearch.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); $('bmlist').querySelector('.bmrow')?.click(); }
-  if (e.key === 'ArrowDown') { e.preventDefault(); $('bmlist').querySelector('.bmrow')?.focus(); }
+  if (e.key === 'ArrowDown') { e.preventDefault(); $('bmlist').querySelector('.bmhead button, .bmrow')?.focus(); }
 });
+// Folders: a bookmark's folder is a path of names (none: the top level). The library shows one
+// folder at a time; searching looks through all of them.
+let bmFolder = [];   // the folder being shown
+let bmPrompt = null; // naming a folder: { kind: 'newFolder', url, parent } or { kind: 'rename', path }
+const inPath = (b, path) => path.every((n, i) => b.folder[i] === n);
+const ICON_BACK = '<svg viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>';
+const ICON_CHEVRON = '<svg viewBox="0 0 16 16"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg>';
+function openFolder(path) {
+  bmFolder = path;
+  bmSearch.value = '';
+  renderBookmarks();
+  $('bmlist').scrollTop = 0;
+  $('bmlist').querySelector('.bmrow')?.focus();
+}
+on('bm-prompt', (p) => {
+  bmPrompt = p;
+  if (panel !== 'library' || libTab !== 'bookmarks') openLibrary('bookmarks');
+  renderBookmarks();
+  const input = $('bmlist').querySelector('.bmprompt input');
+  input?.focus();
+  input?.select();
+});
+function promptRow() {
+  const p = bmPrompt;
+  const form = el('form', 'bmprompt');
+  const input = el('input');
+  input.type = 'text';
+  input.spellcheck = false;
+  input.maxLength = 200;
+  const title = p.kind === 'newFolder' ? bookmarks.find((b) => b.url === p.url)?.title : '';
+  input.placeholder = title ? `New folder for “${title}”` : 'Folder name';
+  input.setAttribute('aria-label', p.kind === 'rename' ? 'New folder name' : 'Name of the new folder');
+  if (p.kind === 'rename') input.value = p.path[p.path.length - 1];
+  const save = el('button', 'textbtn strong', p.kind === 'rename' ? 'Rename' : 'Create');
+  save.type = 'submit';
+  const cancel = el('button', 'textbtn', 'Cancel');
+  cancel.type = 'button';
+  const done = () => { bmPrompt = null; renderBookmarks(); $('bmlist').querySelector('.bmrow')?.focus(); };
+  cancel.onclick = done;
+  input.onkeydown = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(); } };
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const name = input.value.trim();
+    if (!name) { input.focus(); return; }
+    if (p.kind === 'rename') {
+      // Still showing the renamed folder (or one inside it)? Follow it.
+      if (inPath({ folder: bmFolder }, p.path)) bmFolder = [...p.path.slice(0, -1), name, ...bmFolder.slice(p.path.length)];
+      send('renameFolder', { path: p.path, name });
+    } else {
+      send('moveBookmark', { url: p.url, folder: [...p.parent, name] });
+    }
+    done();
+  };
+  form.append(svg(ICON_FOLDER, 'fic'), input, save, cancel);
+  return form;
+}
+function bookmarkRow(b, q, showPath) {
+  const row = el('div', 'bmrow');
+  row.tabIndex = 0;
+  row.role = 'link';
+  const ic = el('span', 'ic');
+  ic.append(siteIcon(b.favicon, siteName(b.url)));
+  const title = el('span', 't');
+  title.append(highlight(b.title || siteName(b.url), q));
+  const url = el('span', 'u');
+  url.append(highlight(bareUrl(b.url), q));
+  if (showPath && b.folder.length) url.append(` · ${b.folder.join(' › ')}`);
+  const more = el('button', 'icon');
+  more.title = 'More';
+  more.setAttribute('aria-label', `More options for ${b.title}`);
+  more.append(svg(ICON_DOTS));
+  const menu = () => { libHold = true; send('bookmarkMenu', { url: b.url, here: bmFolder }); };
+  more.onclick = (e) => { e.stopPropagation(); menu(); };
+  row.oncontextmenu = (e) => { e.preventDefault(); menu(); };
+  row.append(ic, title, url, more);
+  const open = (newTab) => {
+    if (!newTab) closePanel('library', { now: true });
+    send('openUrl', { url: b.url, newTab });
+  };
+  row.onclick = (e) => open(e.ctrlKey || e.metaKey);
+  row.onauxclick = (e) => { if (e.button === 1) open(true); };
+  row.onkeydown = (e) => {
+    if (e.key === 'Enter') open(e.ctrlKey || e.metaKey);
+    if (e.key === 'Delete') send('removeBookmark', b.url);
+    listKeys(e, row);
+  };
+  return row;
+}
+function folderRow(path, count) {
+  const row = el('div', 'bmrow folder');
+  row.tabIndex = 0;
+  row.role = 'button';
+  row.setAttribute('aria-label', `${path[path.length - 1]}, folder, ${count} bookmark${count === 1 ? '' : 's'}`);
+  const ic = el('span', 'ic');
+  ic.append(svg(ICON_FOLDER, 'fic'));
+  const name = el('span', 't', path[path.length - 1]);
+  const n = el('span', 'u', String(count));
+  const more = el('button', 'icon');
+  more.title = 'More';
+  more.setAttribute('aria-label', `More options for the folder ${path[path.length - 1]}`);
+  more.append(svg(ICON_DOTS));
+  const menu = () => { libHold = true; send('folderMenu', path); };
+  more.onclick = (e) => { e.stopPropagation(); menu(); };
+  row.oncontextmenu = (e) => { e.preventDefault(); menu(); };
+  row.append(ic, name, n, more, svg(ICON_CHEVRON, 'chev'));
+  row.onclick = () => openFolder(path);
+  row.onkeydown = (e) => {
+    if (e.key === 'Enter' || e.key === 'ArrowRight') { e.preventDefault(); openFolder(path); }
+    listKeys(e, row);
+  };
+  return row;
+}
+function listKeys(e, row) {
+  if (e.key === 'ArrowDown') { e.preventDefault(); row.nextElementSibling?.focus(); }
+  if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    const prev = row.previousElementSibling;
+    (prev?.tabIndex >= 0 ? prev : prev?.querySelector('button') || bmSearch).focus();
+  }
+  if ((e.key === 'ArrowLeft' || e.key === 'Backspace') && bmFolder.length) { e.preventDefault(); openFolder(bmFolder.slice(0, -1)); }
+}
 function renderBookmarks() {
   const box = $('bmlist');
   const q = bmSearch.value.trim().toLowerCase();
-  if (!bookmarks.length) {
+  if (!bookmarks.length && !bmPrompt) {
+    bmFolder = [];
     box.replaceChildren(emptyState('No bookmarks yet', 'Click the star in the dock to save the page you’re on, or import your bookmarks from another browser.'));
     return;
   }
-  const words = q.split(/\s+/).filter(Boolean);
-  const shown = [...bookmarks].reverse() // newest first
-    .filter((b) => words.every((w) => (b.title + ' ' + b.url).toLowerCase().includes(w)));
-  if (!shown.length) { box.replaceChildren(emptyState('No matches', `No bookmarks match “${bmSearch.value.trim()}”.`)); return; }
-  box.replaceChildren(...shown.map((b) => {
-    const row = el('div', 'bmrow');
-    row.tabIndex = 0;
-    row.role = 'link';
-    const ic = el('span', 'ic');
-    ic.append(siteIcon(b.favicon, siteName(b.url)));
-    const title = el('span', 't');
-    title.append(highlight(b.title || siteName(b.url), q));
-    const url = el('span', 'u');
-    url.append(highlight(bareUrl(b.url), q));
-    const x = el('button', 'icon');
-    x.title = 'Remove bookmark';
-    x.setAttribute('aria-label', `Remove bookmark ${b.title}`);
-    x.append(svg(ICON_X));
-    x.onclick = (e) => { e.stopPropagation(); send('removeBookmark', b.url); };
-    row.append(ic, title, url, x);
-    const open = (newTab) => {
-      if (!newTab) closePanel('library', { now: true });
-      send('openUrl', { url: b.url, newTab });
-    };
-    row.onclick = (e) => open(e.ctrlKey || e.metaKey);
-    row.onauxclick = (e) => { if (e.button === 1) open(true); };
-    row.onkeydown = (e) => {
-      if (e.key === 'Enter') open(e.ctrlKey || e.metaKey);
-      if (e.key === 'ArrowDown') { e.preventDefault(); row.nextElementSibling?.focus(); }
-      if (e.key === 'ArrowUp') { e.preventDefault(); (row.previousElementSibling || bmSearch).focus(); }
-    };
-    return row;
-  }));
+  const rows = [];
+  if (q) {
+    if (bmPrompt) rows.push(promptRow());
+    const words = q.split(/\s+/).filter(Boolean);
+    const shown = [...bookmarks].reverse() // newest first
+      .filter((b) => words.every((w) => (b.title + ' ' + b.url + ' ' + b.folder.join(' ')).toLowerCase().includes(w)));
+    if (!shown.length) rows.push(emptyState('No matches', `No bookmarks match “${bmSearch.value.trim()}”.`));
+    rows.push(...shown.map((b) => bookmarkRow(b, q, true)));
+    box.replaceChildren(...rows);
+    return;
+  }
+  // The folder may be gone (moved, renamed, deleted, or changed by sync): go up to one that exists.
+  while (bmFolder.length && !bookmarks.some((b) => inPath(b, bmFolder))) bmFolder = bmFolder.slice(0, -1);
+  if (bmFolder.length) {
+    const head = el('div', 'bmhead');
+    const back = el('button', 'icon');
+    back.title = 'Back';
+    back.setAttribute('aria-label', bmFolder.length > 1 ? `Back to ${bmFolder[bmFolder.length - 2]}` : 'Back to all bookmarks');
+    back.append(svg(ICON_BACK));
+    back.onclick = () => openFolder(bmFolder.slice(0, -1));
+    back.onkeydown = (e) => { if (e.key === 'ArrowDown') { e.preventDefault(); head.nextElementSibling?.focus(); } };
+    const where = el('span', 'where');
+    where.append(el('b', null, bmFolder[bmFolder.length - 1]));
+    if (bmFolder.length > 1) where.append(el('span', 'path', bmFolder.slice(0, -1).join(' › ')));
+    head.append(back, where);
+    rows.push(head);
+  }
+  if (bmPrompt) rows.push(promptRow());
+  // Folders here (by name), then the bookmarks here (newest first).
+  const sub = new Map();
+  for (const b of bookmarks) {
+    if (b.folder.length > bmFolder.length && inPath(b, bmFolder)) {
+      const name = b.folder[bmFolder.length];
+      sub.set(name, (sub.get(name) || 0) + 1);
+    }
+  }
+  const names = [...sub.keys()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }));
+  rows.push(...names.map((name) => folderRow([...bmFolder, name], sub.get(name))));
+  const here = bookmarks.filter((b) => b.folder.length === bmFolder.length && inPath(b, bmFolder)).reverse();
+  rows.push(...here.map((b) => bookmarkRow(b, '', false)));
+  box.replaceChildren(...rows);
 }
 
 // Extensions

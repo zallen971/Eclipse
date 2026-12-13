@@ -1061,8 +1061,114 @@ function pushBookmarks() {
     } catch { return null; }
   };
   uiView?.webContents.send('bookmarks', bookmarks.map((b) => ({
-    title: b.title, url: b.url, favicon: icons.get(b.url) || originIcon(b.url),
+    title: b.title, url: b.url, folder: b.folder || [], favicon: icons.get(b.url) || originIcon(b.url),
   })));
+}
+
+// ---- Bookmark folders ----------------------------------------------------------
+// A bookmark's folder is a path of names (b.folder, e.g. ["Work", "Projects"]; none: the top
+// level). A folder exists while something is in it.
+const folderOf = (b) => b.folder || [];
+const inFolder = (b, path) => path.every((n, i) => folderOf(b)[i] === n);
+const samePath = (a, b) => a.length === b.length && a.every((n, i) => n === b[i]);
+function allFolders() {
+  const seen = new Map();
+  for (const b of bookmarks) {
+    const f = folderOf(b);
+    for (let i = 1; i <= f.length; i++) seen.set(f.slice(0, i).join('\u001f'), f.slice(0, i));
+  }
+  return [...seen.values()].sort((a, b) => a.join(' › ').localeCompare(b.join(' › '), undefined, { sensitivity: 'base' }));
+}
+function setFolder(b, path, now) {
+  const clean = Sync.cleanFolder(path);
+  if (clean.length) b.folder = clean; else delete b.folder;
+  b.modified = now;
+}
+function moveBookmark(url, path) {
+  const b = bookmarks.find((x) => x.url === url);
+  if (!b || samePath(folderOf(b), Sync.cleanFolder(path))) return;
+  setFolder(b, path, Date.now());
+  bookmarksChanged();
+  syncSoon();
+}
+function renameFolder(path, name) {
+  name = String(name || '').trim().slice(0, 200);
+  if (!path.length || !name || name === path[path.length - 1]) return;
+  const now = Date.now();
+  for (const b of bookmarks) {
+    if (inFolder(b, path)) setFolder(b, [...path.slice(0, -1), name, ...folderOf(b).slice(path.length)], now);
+  }
+  bookmarksChanged();
+  syncSoon();
+}
+async function deleteFolder(path) {
+  const inside = bookmarks.filter((b) => inFolder(b, path));
+  if (!inside.length) return;
+  dock.menuOpen = true;
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'question', buttons: ['Cancel', 'Delete'], defaultId: 0, cancelId: 0,
+    message: `Delete the folder “${path[path.length - 1]}”?`,
+    detail: `The ${inside.length === 1 ? 'bookmark' : `${inside.length} bookmarks`} in it will be removed too.`,
+  });
+  dock.menuOpen = false; updateDock();
+  uiView?.webContents.focus();
+  if (response !== 1) return;
+  const now = Date.now();
+  const gone = new Set(inside.map((b) => b.url));
+  bookmarks = bookmarks.filter((b) => !gone.has(b.url));
+  syncState.bookmarkDeletions = syncState.bookmarkDeletions.filter((d) => !gone.has(d.url))
+    .concat([...gone].map((url) => ({ url, deleted: now })));
+  saveSyncState();
+  bookmarksChanged();
+  syncSoon();
+}
+async function openFolderInTabs(path) {
+  const inside = bookmarks.filter((b) => inFolder(b, path));
+  if (inside.length > 20) {
+    dock.menuOpen = true;
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'question', buttons: ['Cancel', 'Open'], defaultId: 1, cancelId: 0,
+      message: `Open ${inside.length} tabs?`,
+    });
+    dock.menuOpen = false; updateDock();
+    if (response !== 1) return;
+  }
+  for (const b of inside) newTab(b.url, { activate: false });
+}
+// "Move to" lists every folder; "New Folder…" asks for a name in the library (see ui.js).
+function moveMenu(b, here) {
+  const cur = folderOf(b);
+  return [
+    { label: 'Bookmarks (top level)', type: 'checkbox', checked: !cur.length, click: () => moveBookmark(b.url, []) },
+    ...allFolders().map((f) => ({ label: f.join(' › '), type: 'checkbox', checked: samePath(f, cur), click: () => moveBookmark(b.url, f) })),
+    { type: 'separator' },
+    { label: 'New Folder…', click: () => uiView?.webContents.send('bm-prompt', { kind: 'newFolder', url: b.url, parent: here }) },
+  ];
+}
+function showBookmarkMenu({ url, here }) {
+  const b = bookmarks.find((x) => x.url === url);
+  if (!b) return;
+  here = Sync.cleanFolder(here);
+  dock.menuOpen = true;
+  Menu.buildFromTemplate([
+    { label: 'Open in New Tab', click: () => newTab(b.url, { activate: false }) },
+    { type: 'separator' },
+    { label: 'Move to', submenu: moveMenu(b, here) },
+    { type: 'separator' },
+    { label: 'Remove Bookmark', click: () => removeBookmark(b.url) },
+  ]).popup({ callback: () => { dock.menuOpen = false; updateDock(); uiView?.webContents.focus(); } });
+}
+function showFolderMenu(path) {
+  path = Sync.cleanFolder(path);
+  const count = bookmarks.filter((b) => inFolder(b, path)).length;
+  if (!path.length || !count) return;
+  dock.menuOpen = true;
+  Menu.buildFromTemplate([
+    { label: `Open All (${count}) in New Tabs`, click: () => openFolderInTabs(path) },
+    { type: 'separator' },
+    { label: 'Rename…', click: () => uiView?.webContents.send('bm-prompt', { kind: 'rename', path }) },
+    { label: 'Delete Folder…', click: () => deleteFolder(path) },
+  ]).popup({ callback: () => { dock.menuOpen = false; updateDock(); uiView?.webContents.focus(); } });
 }
 
 function openUrl(url, { inNewTab = false } = {}) {
@@ -1076,7 +1182,9 @@ function openUrl(url, { inNewTab = false } = {}) {
 // The new-tab page shows bookmarks as favorites. It has no access to Node or IPC,
 // so main hands it the list (as plain JSON data) after it loads.
 function showFavorites(wc) {
-  wc.executeJavaScript(`window.showFavorites && window.showFavorites(${JSON.stringify(bookmarks)})`).catch(() => {});
+  // Favorites are the top-level bookmarks (what was on another browser's bookmarks bar, if imported).
+  const top = bookmarks.filter((b) => !b.folder?.length).map(({ title, url }) => ({ title, url }));
+  wc.executeJavaScript(`window.showFavorites && window.showFavorites(${JSON.stringify(top)})`).catch(() => {});
 }
 
 function zoom(delta) {
@@ -1158,6 +1266,10 @@ ipcMain.on('ui', (event, action, arg) => {
     case 'menuOpened': pushBookmarks(); pushDownloads(true); pushExtensions(); break;
     case 'openUrl': openUrl(arg?.url, { inNewTab: !!arg?.newTab }); break;
     case 'removeBookmark': removeBookmark(String(arg)); break;
+    case 'bookmarkMenu': showBookmarkMenu({ url: String(arg?.url), here: arg?.here }); break;
+    case 'folderMenu': showFolderMenu(arg); break;
+    case 'moveBookmark': moveBookmark(String(arg?.url), arg?.folder); break;
+    case 'renameFolder': renameFolder(Sync.cleanFolder(arg?.path), arg?.name); break;
     case 'extActivate': activateExtension(String(arg?.id), arg?.rect); break;
     case 'extToggle': setExtensionEnabled(String(arg?.id), !!arg?.enabled); break;
     case 'extMenu': showExtensionMenu(String(arg)); break;
@@ -1417,21 +1529,31 @@ async function importFromFile() {
   if (!list.length) return { error: 'No bookmarks were found in that file. Choose a bookmarks file exported from a browser (.html).' };
   return { ...addImportedBookmarks(list), from: path.basename(filePaths[0]) };
 }
-// Adds what isn't already bookmarked, in the order given. Returns how many were added and skipped.
+// Adds what isn't already bookmarked, in the order given, in its folders. A bookmark you already
+// have at the top level is put in the folder it's in there (that tidies up an import made before
+// folders were kept); one you've already put in a folder is left alone.
 function addImportedBookmarks(list) {
-  const have = new Set(bookmarks.map((b) => b.url));
+  const have = new Map(bookmarks.map((b) => [b.url, b]));
   const now = Date.now();
   const urls = new Set();
-  let added = 0;
+  let added = 0, moved = 0;
   for (const item of list) {
     const url = String(item.url).slice(0, 8192);
     if (urls.has(url)) continue;
     urls.add(url);
-    if (have.has(url)) continue;
+    const folder = Sync.cleanFolder(item.folder);
+    const existing = have.get(url);
+    if (existing) {
+      if (folder.length && !folderOf(existing).length) { setFolder(existing, folder, now); moved++; }
+      continue;
+    }
     const title = String(item.title || '').trim().slice(0, 1000) || url;
-    bookmarks.push({ title, url, added: item.added > 0 && item.added <= now ? item.added : now, modified: now });
+    const b = { title, url, added: item.added > 0 && item.added <= now ? item.added : now, modified: now };
+    if (folder.length) b.folder = folder;
+    bookmarks.push(b);
     added++;
   }
+  if (moved && !added) { bookmarksChanged(); syncSoon(); }
   if (added) {
     // An import brings back anything removed earlier, on your other devices too.
     syncState.bookmarkDeletions = syncState.bookmarkDeletions.filter((d) => !urls.has(d.url));
@@ -1439,7 +1561,7 @@ function addImportedBookmarks(list) {
     bookmarksChanged();
     syncSoon();
   }
-  return { added, skipped: urls.size - added };
+  return { added, moved, skipped: urls.size - added - moved };
 }
 
 // ---- Clear browsing data ------------------------------------------------------------
@@ -1585,7 +1707,7 @@ function syncSoon(ms = 4000) {
   syncRun.soon = setTimeout(syncNow, ms);
 }
 
-const bookmarkKey = (list) => JSON.stringify(list.map((b) => [b.url, b.title]));
+const bookmarkKey = (list) => JSON.stringify(list.map((b) => [b.url, b.title, b.folder || []]));
 const historyKey = (list) => JSON.stringify(list.map((h) => [h.url, h.title, h.visits, h.last]));
 async function syncNow() {
   if (!syncState.folder || syncRun.busy) return;

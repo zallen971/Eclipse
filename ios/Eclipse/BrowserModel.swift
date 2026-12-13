@@ -17,6 +17,11 @@ struct Bookmark: Codable, Identifiable, Hashable {
     /// When it was added and last changed, in milliseconds since 1970 (for sync).
     var added: Double?
     var modified: Double?
+    /// The folder it's in, as a path of names, e.g. ["Work", "Projects"]. None: the top level.
+    var folder: [String]?
+
+    var path: [String] { folder ?? [] }
+    func isIn(_ p: [String]) -> Bool { path.count >= p.count && Array(path.prefix(p.count)) == p }
 }
 
 /// A page you visited. Kept on this device only (Application Support/history.json).
@@ -200,33 +205,90 @@ final class BrowserModel: ObservableObject {
         sync.bookmarkRemoved(bookmark.url.absoluteString) // so sync removes it on your other devices too
     }
 
-    /// Adds imported bookmarks that aren't already here, in order. Returns how many were added and skipped.
-    func importBookmarks(_ items: [BookmarkImport.Item]) -> (added: Int, skipped: Int) {
-        var have = Set(bookmarks.map(\.url.absoluteString))
+    /// Adds imported bookmarks that aren't already here, in order, in their folders. One you already
+    /// have at the top level is put in the folder it's in there (that tidies up an import made before
+    /// folders were kept); one you've already put in a folder is left alone.
+    func importBookmarks(_ items: [BookmarkImport.Item]) -> (added: Int, moved: Int, skipped: Int) {
+        var index: [String: Int] = [:]
+        for (i, b) in bookmarks.enumerated() { index[b.url.absoluteString] = i }
         var seen = Set<String>()
         var next = bookmarks
         let now = Date().ms
+        var added = 0, moved = 0
         for item in items {
             let key = item.url.absoluteString
             guard seen.insert(key).inserted else { continue }
-            guard have.insert(key).inserted else { continue }
+            let folder = SyncMerge.cleanFolder(item.folder)
+            if let i = index[key] {
+                if folder != nil && next[i].folder == nil {
+                    next[i].folder = folder
+                    next[i].modified = now
+                    moved += 1
+                }
+                continue
+            }
             let title = item.title.isEmpty ? (item.url.host ?? key) : String(item.title.prefix(1000))
-            var added = now
-            if let a = item.added, a > 0, a <= now { added = a }
-            next.append(Bookmark(title: title, url: item.url, added: added, modified: now))
+            var addedAt = now
+            if let a = item.added, a > 0, a <= now { addedAt = a }
+            index[key] = next.count
+            next.append(Bookmark(title: title, url: item.url, added: addedAt, modified: now, folder: folder))
+            added += 1
         }
-        let added = next.count - bookmarks.count
-        if added > 0 {
+        if added > 0 || moved > 0 {
             bookmarks = next
             sync.bookmarksImported(seen) // an import brings back anything removed earlier, on your other devices too
         }
-        return (added, seen.count - added)
+        return (added, moved, seen.count - added - moved)
+    }
+
+    // MARK: Bookmark folders
+    // A folder exists while something is in it.
+
+    /// What the start page shows: the top-level bookmarks.
+    var topLevelBookmarks: [Bookmark] { bookmarks.filter { $0.folder == nil } }
+
+    /// Every folder, by name (e.g. ["News"], ["News", "Local"]).
+    var allFolders: [[String]] {
+        var seen = Set<[String]>()
+        for b in bookmarks where !b.path.isEmpty {
+            for i in 1...b.path.count { seen.insert(Array(b.path.prefix(i))) }
+        }
+        return seen.sorted { $0.joined(separator: " › ").localizedStandardCompare($1.joined(separator: " › ")) == .orderedAscending }
+    }
+
+    func moveBookmark(_ b: Bookmark, to path: [String]) {
+        guard let i = bookmarks.firstIndex(where: { $0.id == b.id }) else { return }
+        let folder = SyncMerge.cleanFolder(path)
+        guard bookmarks[i].folder != folder else { return }
+        bookmarks[i].folder = folder
+        bookmarks[i].modified = Date().ms
+        sync.syncSoon()
+    }
+
+    func renameFolder(_ path: [String], to name: String) {
+        let name = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+        guard !path.isEmpty, !name.isEmpty, name != path.last else { return }
+        let now = Date().ms
+        var next = bookmarks
+        for i in next.indices where next[i].isIn(path) {
+            next[i].folder = SyncMerge.cleanFolder(Array(path.dropLast()) + [name] + Array(next[i].path.dropFirst(path.count)))
+            next[i].modified = now
+        }
+        bookmarks = next
+        sync.syncSoon()
+    }
+
+    func deleteFolder(_ path: [String]) {
+        let gone = Set(bookmarks.filter { $0.isIn(path) }.map(\.url.absoluteString))
+        guard !path.isEmpty, !gone.isEmpty else { return }
+        bookmarks.removeAll { gone.contains($0.url.absoluteString) }
+        sync.bookmarksRemoved(gone) // so sync removes them on your other devices too
     }
 
     /// Sync's merged bookmarks replace these (only if something changed).
     func applySynced(bookmarks merged: [SyncBookmark]) {
         let next = merged.compactMap { b in
-            URL(string: b.url).map { Bookmark(title: b.title, url: $0, added: b.added, modified: b.modified) }
+            URL(string: b.url).map { Bookmark(title: b.title, url: $0, added: b.added, modified: b.modified, folder: b.folder) }
         }
         if next != bookmarks { bookmarks = next }
     }

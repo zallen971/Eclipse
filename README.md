@@ -26,8 +26,11 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
 - **Find in page:** Ctrl/Cmd+F turns the capsule into a search field with a match count. Enter / Shift+Enter
   (or Ctrl/Cmd+G / Shift+G) move between matches; Esc closes it.
 - **Library menu:** the four-square button in the capsule opens one panel with three tabs:
-  - **Bookmarks:** search your bookmarks, click to open (Ctrl/Cmd-click or middle-click for a new tab),
-    or remove one with its ×. Shortcut: Ctrl/Cmd+Shift+O.
+  - **Bookmarks:** folders first, then the bookmarks in the folder you're in; click a folder to open it
+    and the arrow at the top to go back. Search looks through every folder. Click a bookmark to open it
+    (Ctrl/Cmd-click or middle-click for a new tab). Its ⋯ button (or a right-click) moves it to another
+    folder or a new one, or removes it; a folder's ⋯ opens all of it in tabs, renames it or deletes it.
+    A folder exists while something is in it. Shortcut: Ctrl/Cmd+Shift+O.
   - **Downloads:** files go straight to your Downloads folder (a number is added if the name is taken).
     While something downloads, a progress ring appears in the capsule; click it to jump here. Open a
     file, show it in its folder, or cancel. Shortcut: Ctrl+J (Mac: Cmd+Shift+J).
@@ -50,7 +53,8 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
 - Tap the address to type. Suggestions from your history and bookmarks appear as you type.
 - **Tabs:** tap the dots to see every tab as a picture of its page (with a + for a new tab), or swipe
   sideways on the capsule to switch tabs.
-- **Library:** Bookmarks (searchable; touch and hold one for more) and Downloads. Downloads are saved in
+- **Library:** Bookmarks, in folders (tap a folder to open it; search looks through all of them; touch
+  and hold a bookmark to move it to another folder or a new one, or a folder to rename or delete it) and Downloads. Downloads are saved in
   the Files app under On My iPhone › Eclipse › Downloads; tap one to preview it.
 - **Touch and hold the capsule** for Find on Page, Share, Copy Link, Forward, Reload, New Tab, Close Tab
   Clear Browsing Data and Settings.
@@ -68,9 +72,10 @@ the app menu on Mac (Cmd+,), or type `browser://settings`. iOS: Settings in the 
 the bottom of the library's Bookmarks tab. Pick another browser on this computer (Chrome, Edge, Brave, Vivaldi,
 Opera, Chromium or Firefox, each profile listed separately) or a bookmarks file. iOS: Settings › Import
 Bookmarks…, with a bookmarks file. A bookmarks file is the `.html` file any browser exports; for Safari, use
-File › Export › Bookmarks… on a Mac. Bookmarks you already have are skipped, and folders are flattened (bookmarks
-here are one list). The start page shows the first 24 bookmarks; the library has all of them. With sync on,
-imported bookmarks reach your other devices too.
+File › Export › Bookmarks… on a Mac. Folders come along; what was on the other browser's bookmarks bar goes to
+the top level. Bookmarks you already have are skipped, except that one sitting at the top level here is put in
+the folder it's in there. The start page shows the first 24 top-level bookmarks; folders and the rest are in the
+library. With sync on, imported bookmarks and folders reach your other devices too.
 
 **Sync.** Bookmarks, history (the latest 2,000 pages) and settings, between any of your computers, iPhones and
 iPads, through a folder that iCloud Drive, OneDrive, Dropbox or Google Drive already keeps the same on your

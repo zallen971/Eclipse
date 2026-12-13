@@ -104,7 +104,8 @@ function readDevices(folder, key, ownId) {
 
 // ---- Merging ---------------------------------------------------------------------------
 // The data a device keeps for sync, and what goes in its file:
-//   bookmarks          [{ url, title, added, modified }]  in the order they were added
+//   bookmarks          [{ url, title, added, modified, folder? }]  in the order they were added;
+//                      folder is the path of folder names it's in, e.g. ["Work", "Projects"] (none: top level)
 //   bookmarkDeletions  [{ url, deleted }]                   so a removal reaches every device
 //   history            [{ url, title, visits, last }]       most recent first
 //   historyClears      [{ from, to }]                       so clearing history reaches every device
@@ -112,6 +113,13 @@ function readDevices(folder, key, ownId) {
 // Every rule picks a winner the same way on every device, so all devices settle on the
 // same result whatever order they sync in.
 const num = (v) => (Number.isFinite(v) ? v : 0);
+// A folder path: up to 20 non-empty names. An empty path (top level) is left out.
+function cleanFolder(f) {
+  if (!Array.isArray(f)) return [];
+  return f.map((n) => String(n ?? '').trim().slice(0, 200)).filter(Boolean).slice(0, 20);
+}
+// For breaking ties the same way on every device: the title, then the folder.
+const tieKey = (b) => `${b.title}\u0000${(b.folder || []).join('\u001f')}`;
 
 function mergeBookmarks(lists, deletionLists) {
   const deletions = new Map();
@@ -122,12 +130,14 @@ function mergeBookmarks(lists, deletionLists) {
   for (const b of lists.flat()) {
     if (!b?.url || !/^https?:/.test(b.url)) continue;
     const next = { url: b.url, title: String(b.title || b.url), added: num(b.added), modified: num(b.modified) };
+    const folder = cleanFolder(b.folder);
+    if (folder.length) next.folder = folder;
     const cur = best.get(b.url);
     if (!cur) { best.set(b.url, next); continue; }
-    // The newest edit wins (ties: the larger title, so every device picks the same one);
+    // The newest edit wins (ties: the larger title, then folder, so every device picks the same one);
     // the bookmark keeps its earliest added time, so its place in the list is stable.
     const added = Math.min(cur.added, next.added);
-    if (next.modified > cur.modified || (next.modified === cur.modified && next.title > cur.title)) best.set(b.url, { ...next, added });
+    if (next.modified > cur.modified || (next.modified === cur.modified && tieKey(next) > tieKey(cur))) best.set(b.url, { ...next, added });
     else cur.added = added;
   }
   const bookmarks = [...best.values()]
@@ -206,5 +216,5 @@ function snapshotFor(device, data, kinds) {
 
 module.exports = {
   FOLDER_NAME, syncDir, readKeyFile, createSync, joinSync, writeDevice, readDevices,
-  merge, snapshotFor, isCleared, mergeClears, seal, open, deriveKey,
+  merge, snapshotFor, isCleared, mergeClears, seal, open, deriveKey, cleanFolder,
 };

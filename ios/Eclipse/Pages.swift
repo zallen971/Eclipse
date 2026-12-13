@@ -27,16 +27,17 @@ struct StartPage: View {
     var body: some View {
         ScrollView {
             Group {
-                if model.bookmarks.isEmpty {
-                    Text("Bookmark a page with the star in the dock and it will appear here.")
+                if model.topLevelBookmarks.isEmpty {
+                    Text(model.bookmarks.isEmpty ? "Bookmark a page with the star in the dock and it will appear here."
+                         : "Your bookmarks are in folders, in the library. Bookmark a page with the star and it will appear here.")
                         .font(.callout)
                         .foregroundStyle(DockColors.muted)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 260)
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 80), spacing: 8)], spacing: 24) {
-                        // The first 24; the rest are in the library (an import can bring hundreds).
-                        ForEach(Array(model.bookmarks.prefix(24))) { bookmark in
+                        // The first 24 top-level bookmarks; the rest, and folders, are in the library.
+                        ForEach(Array(model.topLevelBookmarks.prefix(24))) { bookmark in
                             Button { model.open(bookmark.url) } label: {
                                 FavoriteTile(bookmark: bookmark)
                             }

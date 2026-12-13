@@ -22,7 +22,14 @@ enum SyncFormat {
     static let historyLimit = 2000
 }
 
-struct SyncBookmark: Codable, Equatable { var url: String; var title: String; var added: Double; var modified: Double }
+struct SyncBookmark: Codable, Equatable {
+    var url: String
+    var title: String
+    var added: Double
+    var modified: Double
+    /// The folder it's in, as a path of names, e.g. ["Work", "Projects"]. None: the top level.
+    var folder: [String]?
+}
 struct SyncDeletion: Codable, Equatable { var url: String; var deleted: Double }
 struct SyncHistory: Codable, Equatable { var url: String; var title: String; var visits: Int; var last: Double }
 struct SyncClear: Codable, Hashable { var from: Double; var to: Double }
@@ -101,6 +108,12 @@ enum SyncMerge {
     /// JavaScript compares strings by UTF-16 code units; do the same so ties break the same way.
     static func less(_ a: String, _ b: String) -> Bool { a.utf16.lexicographicallyPrecedes(b.utf16) }
     static func isWeb(_ url: String) -> Bool { url.hasPrefix("http:") || url.hasPrefix("https:") }
+    /// Up to 20 non-empty names; an empty path (the top level) is nil. As cleanFolder in desktop/sync.js.
+    static func cleanFolder(_ f: [String]?) -> [String]? {
+        let names = (f ?? []).map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)) }.filter { !$0.isEmpty }
+        return names.isEmpty ? nil : Array(names.prefix(20))
+    }
+    static func tieKey(_ b: SyncBookmark) -> String { b.title + "\u{0}" + (b.folder ?? []).joined(separator: "\u{1f}") }
 
     static func bookmarks(_ lists: [[SyncBookmark]], _ deletionLists: [[SyncDeletion]], now: Double) -> ([SyncBookmark], [SyncDeletion]) {
         var deletions: [String: Double] = [:]
@@ -111,10 +124,11 @@ enum SyncMerge {
         for b in lists.joined() where isWeb(b.url) {
             var next = b
             if next.title.isEmpty { next.title = b.url }
+            next.folder = cleanFolder(b.folder)
             guard let cur = best[b.url] else { best[b.url] = next; continue }
-            // The newest edit wins (ties: the larger title); the earliest added time is kept.
+            // The newest edit wins (ties: the larger title, then folder); the earliest added time is kept.
             let added = min(cur.added, next.added)
-            if next.modified > cur.modified || (next.modified == cur.modified && less(cur.title, next.title)) {
+            if next.modified > cur.modified || (next.modified == cur.modified && less(tieKey(cur), tieKey(next))) {
                 next.added = added
                 best[b.url] = next
             } else {
@@ -435,6 +449,14 @@ final class SyncEngine: ObservableObject {
         syncSoon()
     }
 
+    func bookmarksRemoved(_ urls: Set<String>) {
+        let now = Date().ms
+        stored.bookmarkDeletions.removeAll { urls.contains($0.url) }
+        stored.bookmarkDeletions += urls.sorted().map { SyncDeletion(url: $0, deleted: now) }
+        save()
+        syncSoon()
+    }
+
     func bookmarkRemoved(_ url: String) {
         stored.bookmarkDeletions.removeAll { $0.url == url }
         stored.bookmarkDeletions.append(SyncDeletion(url: url, deleted: Date().ms))
@@ -590,7 +612,7 @@ final class SyncEngine: ObservableObject {
             // Take this device's data only now, after the (possibly slow) read: from here to
             // applying the result nothing else runs, so no change made meanwhile is lost.
             let local = SyncData(
-                bookmarks: model.bookmarks.map { SyncBookmark(url: $0.url.absoluteString, title: $0.title, added: $0.added ?? 0, modified: $0.modified ?? 0) },
+                bookmarks: model.bookmarks.map { SyncBookmark(url: $0.url.absoluteString, title: $0.title, added: $0.added ?? 0, modified: $0.modified ?? 0, folder: $0.folder) },
                 bookmarkDeletions: stored.bookmarkDeletions,
                 history: model.history.map { SyncHistory(url: $0.url.absoluteString, title: $0.title, visits: $0.visits, last: $0.last.ms) },
                 historyClears: stored.historyClears,

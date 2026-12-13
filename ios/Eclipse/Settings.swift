@@ -161,7 +161,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Bookmarks")
                 } footer: {
-                    Text("Choose a bookmarks file exported from another browser (.html). Bookmarks you already have are skipped, and folders aren’t kept. Bookmarks you import into \(BrowserSettings.appName) on a computer also arrive here through sync.")
+                    Text("Choose a bookmarks file exported from another browser (.html). Folders come along; what was on its bookmarks bar goes to the top level and the start page. Bookmarks you already have are skipped. Bookmarks you import into \(BrowserSettings.appName) on a computer also arrive here through sync.")
                 }
 
                 Section("Privacy") {
@@ -235,13 +235,16 @@ struct SettingsView: View {
         guard !items.isEmpty else {
             return ImportResult(title: "No Bookmarks Found", message: "Choose a bookmarks file exported from a browser (.html).")
         }
-        let (added, skipped) = model.importBookmarks(items)
+        let (added, moved, skipped) = model.importBookmarks(items)
         let n = { (k: Int) in "\(k.formatted()) bookmark\(k == 1 ? "" : "s")" }
-        if added == 0 {
+        if added == 0 && moved == 0 {
             return ImportResult(title: "Nothing New", message: "You already have all \(n(skipped)) in that file.")
         }
-        let rest = skipped > 0 ? " \(n(skipped)) you already had \(skipped == 1 ? "was" : "were") skipped." : ""
-        return ImportResult(title: "Bookmarks Imported", message: "Imported \(n(added)).\(rest)")
+        var parts: [String] = []
+        if added > 0 { parts.append("Imported \(n(added)).") }
+        if moved > 0 { parts.append("\(n(moved)) you already had \(moved == 1 ? "was" : "were") put in \(moved == 1 ? "its folder" : "their folders").") }
+        if skipped > 0 { parts.append("\(n(skipped)) you already had \(skipped == 1 ? "was" : "were") skipped.") }
+        return ImportResult(title: "Bookmarks Imported", message: parts.joined(separator: " "))
     }
 }
 

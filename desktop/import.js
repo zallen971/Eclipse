@@ -1,6 +1,7 @@
 // Importing bookmarks from other browsers installed on this computer, or from a bookmarks
-// file (the HTML file every browser can export). Bookmarks here are one flat list, so
-// folders are flattened; the order is kept, bookmarks bar first.
+// file (the HTML file every browser can export). Folders are kept: each bookmark comes with
+// the path of folders it's in. What's on the other browser's bookmarks bar (toolbar) goes
+// to the top level; its other top-level folders ("Other bookmarks" and so on) stay folders.
 //
 // Each source is read on its own; a browser that isn't installed, or a profile that can't
 // be read, is simply left out of the list.
@@ -49,13 +50,17 @@ function readChromiumFile(file) {
   const data = readJson(file);
   if (!data?.roots) return null;
   const out = [];
-  const walk = (node) => {
+  const walk = (node, folder) => {
     if (!node || typeof node !== 'object') return;
-    if (node.type === 'url') { if (isWebUrl(node.url)) out.push({ title: String(node.name || ''), url: node.url, added: chromeTime(node.date_added) }); return; }
-    (Array.isArray(node.children) ? node.children : []).forEach(walk);
+    if (node.type === 'url') { if (isWebUrl(node.url)) out.push({ title: String(node.name || ''), url: node.url, added: chromeTime(node.date_added), folder }); return; }
+    for (const c of Array.isArray(node.children) ? node.children : []) {
+      walk(c, c?.type === 'folder' ? [...folder, String(c.name || 'Untitled folder')] : folder);
+    }
   };
   const r = data.roots;
-  [r.bookmark_bar, r.other, r.synced].forEach(walk);
+  walk(r.bookmark_bar, []);
+  walk(r.other, [String(r.other?.name || 'Other bookmarks')]);
+  walk(r.synced, [String(r.synced?.name || 'Mobile bookmarks')]);
   return out;
 }
 function chromiumSources(browser) {
@@ -90,14 +95,15 @@ function readFirefoxFile(file) {
       const children = new Map();
       for (const r of rows) { if (!children.has(r.parent)) children.set(r.parent, []); children.get(r.parent).push(r); }
       const out = [];
-      const walk = (row) => {
-        if (row.type === 1) { if (isWebUrl(row.url)) out.push({ title: String(row.title || ''), url: row.url, added: row.dateAdded ? Math.round(Number(row.dateAdded) / 1000) : null }); return; }
-        (children.get(row.id) || []).forEach(walk);
+      const walk = (row, folder) => {
+        if (row.type === 1) { if (isWebUrl(row.url)) out.push({ title: String(row.title || ''), url: row.url, added: row.dateAdded ? Math.round(Number(row.dateAdded) / 1000) : null, folder }); return; }
+        for (const c of children.get(row.id) || []) walk(c, c.type === 2 ? [...folder, String(c.title || 'Untitled folder')] : folder);
       };
-      // Toolbar, menu, other, mobile. The tags folder is left out: it repeats bookmarks.
-      for (const guid of ['toolbar_____', 'menu________', 'unfiled_____', 'mobile______']) {
+      // Toolbar (to the top level), menu, other, mobile. The tags folder is left out: it repeats bookmarks.
+      const roots = [['toolbar_____', []], ['menu________', ['Bookmarks Menu']], ['unfiled_____', ['Other Bookmarks']], ['mobile______', ['Mobile Bookmarks']]];
+      for (const [guid, folder] of roots) {
         const root = rows.find((r) => r.guid === guid);
-        if (root) walk(root);
+        if (root) walk(root, folder);
       }
       return out;
     } finally { db.close(); }
@@ -159,19 +165,39 @@ function decodeEntities(s) {
     return ENTITIES[e.toLowerCase()] ?? m;
   });
 }
+// Folders are an <H3> followed by a <DL> list; the bookmarks bar (PERSONAL_TOOLBAR_FOLDER)
+// at the top goes to the top level.
+const attributes = (s) => {
+  const attrs = {};
+  for (const a of s.matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) attrs[a[1].toLowerCase()] = a[2] ?? a[3] ?? a[4];
+  return attrs;
+};
+const plainText = (s) => decodeEntities(s.replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
 function parseBookmarksHtml(html) {
   const out = [];
-  const re = /<a\s([^>]*)>([\s\S]*?)<\/a>/gi;
+  const re = /<dl\b[^>]*>|<\/dl\s*>|<h3\b([^>]*)>([\s\S]*?)<\/h3>|<a\s([^>]*)>([\s\S]*?)<\/a>/gi;
+  const stack = []; // one entry per open list: a folder name, or null (no folder)
+  let pending = null; // the heading just read, waiting for its list
   let m;
   while ((m = re.exec(String(html)))) {
-    const attrs = {};
-    for (const a of m[1].matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) attrs[a[1].toLowerCase()] = a[2] ?? a[3] ?? a[4];
+    const tag = m[0].slice(0, 3).toLowerCase();
+    if (tag === '<dl') {
+      const toolbar = pending && /^true$/i.test(pending.attrs.personal_toolbar_folder || '') && stack.every((n) => n === null);
+      stack.push(pending && !toolbar ? (pending.name || 'Untitled folder') : null);
+      pending = null;
+      continue;
+    }
+    if (tag === '</d') { stack.pop(); pending = null; continue; }
+    if (tag === '<h3') { pending = { attrs: attributes(m[1]), name: plainText(m[2]) }; continue; }
+    pending = null;
+    const attrs = attributes(m[3]);
     const url = decodeEntities(attrs.href || '').trim();
     if (!isWebUrl(url)) continue;
     const added = Number(attrs.add_date);
     out.push({
-      title: decodeEntities(m[2].replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim(),
+      title: plainText(m[4]),
       url,
+      folder: stack.filter((n) => n !== null),
       // Seconds, though a few browsers write milliseconds or microseconds.
       added: added > 0 ? Math.round(added > 1e14 ? added / 1000 : added > 1e11 ? added : added * 1000) : null,
     });
