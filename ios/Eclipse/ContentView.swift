@@ -10,6 +10,9 @@ import QuickLook
 //   hidden  while you type into the page (the keyboard needs the room)
 // Panels (suggestions, the tab spread, the library) rise above the capsule, or drop below
 // it when the capsule is in the middle.
+// On iPhone Duo the dock moves to the side of the outer display, and of the inner display in
+// landscape, like the system bars there, and keeps out of the fold (see DockPlacement in Fold.swift).
+// Typing an address still uses the horizontal capsule above the keyboard.
 
 struct ContentView: View {
     @StateObject private var model = BrowserModel()
@@ -65,6 +68,8 @@ struct BrowserScreen: View {
     @State private var previewURL: URL?
     @State private var settingsPage: SettingsSheet?
     @State private var ringVisible = false
+    /// Search was tapped in the side dock: show the horizontal capsule so its field can take the cursor.
+    @State private var typingFromSide = false
     @Environment(\.colorScheme) private var colorScheme
 
     private var editing: Bool { focus == .address }
@@ -82,6 +87,7 @@ struct BrowserScreen: View {
     var body: some View {
         GeometryReader { geo in
             let m = mode
+            let place = DockPlacement(geo)
             let centerY = geo.size.height * DockMetrics.centerAt
             ZStack {
                 page(topInset: centerY + DockMetrics.centerHeight + 28, bottomInset: geo.safeAreaInsets.bottom)
@@ -95,13 +101,24 @@ struct BrowserScreen: View {
                 }
 
                 switch m {
-                case .center: centerDock(geo: geo, centerY: centerY)
-                case .bottom: bottomDock(geo: geo)
-                case .rest: restLine
+                case .center: centerDock(geo: geo, centerY: centerY, place: place)
+                case .bottom:
+                    if let edge = place.edge, !editing, !typingFromSide {
+                        sideDock(geo: geo, place: place, edge: edge)
+                    } else {
+                        bottomDock(geo: geo, place: place)
+                    }
+                case .rest:
+                    if let edge = place.edge {
+                        sideRestLine(place: place, edge: edge)
+                    } else {
+                        restLine(place: place)
+                    }
                 case .hidden: EmptyView()
                 }
             }
             .animation(.snappy(duration: 0.34), value: m)
+            .animation(.snappy(duration: 0.34), value: place)
             .animation(.snappy(duration: 0.25), value: panel)
             .animation(.snappy(duration: 0.25), value: editing)
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
@@ -126,6 +143,7 @@ struct BrowserScreen: View {
                 }
             } else {
                 addressText = tab.url?.absoluteString ?? ""
+                typingFromSide = false
             }
         }
         .onChange(of: addressText) { _, text in
@@ -176,42 +194,92 @@ struct BrowserScreen: View {
 
     // MARK: Dock layouts
 
-    private func capsuleWidth(_ geo: GeometryProxy, center: Bool = false) -> CGFloat {
-        min(geo.size.width - (center ? 32 : 24), center ? 600 : DockMetrics.maxWidth)
+    /// The capsule's width in the room it has (the whole width, or one side of a fold).
+    private func capsuleWidth(_ room: ClosedRange<CGFloat>, center: Bool = false) -> CGFloat {
+        max(0, min(room.upperBound - room.lowerBound - (center ? 32 : 24), center ? 600 : DockMetrics.maxWidth))
     }
 
-    private func bottomDock(geo: GeometryProxy) -> some View {
+    private func bottomDock(geo: GeometryProxy, place: DockPlacement) -> some View {
         // While you type in the dock, it rides on top of the keyboard.
         let lift = focus != nil && keyboardOverlap > 0 ? keyboardOverlap - geo.safeAreaInsets.bottom : 0
         let bottomPad = max(8, lift + 8)
-        let room = geo.size.height - bottomPad - DockMetrics.capsuleHeight - DockMetrics.panelGap - 16
+        var room = geo.size.height - bottomPad - DockMetrics.capsuleHeight - DockMetrics.panelGap - 16
+        if let foldBottom = place.foldBottom {
+            // Folded like a laptop: panels stop below the fold.
+            room = min(room, geo.size.height - bottomPad - DockMetrics.capsuleHeight - DockMetrics.panelGap - foldBottom - 8)
+        }
         return VStack(spacing: DockMetrics.panelGap) {
             Spacer(minLength: 0)
-            panelView(room: room, width: capsuleWidth(geo), below: false)
-            capsule(width: capsuleWidth(geo), center: false)
+            panelView(room: room, width: capsuleWidth(place.across), below: false)
+            capsule(width: capsuleWidth(place.across), center: false)
         }
         .padding(.bottom, bottomPad)
-        .frame(maxWidth: .infinity)
+        .within(place.across)
         .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.6, anchor: .bottom)),
                                 removal: .opacity.combined(with: .scale(scale: 0.4, anchor: .bottom))))
     }
 
-    private func centerDock(geo: GeometryProxy, centerY: CGFloat) -> some View {
+    private func centerDock(geo: GeometryProxy, centerY: CGFloat, place: DockPlacement) -> some View {
         let top = max(12, centerY - DockMetrics.centerHeight / 2)
         let keyboardTop = geo.size.height + geo.safeAreaInsets.bottom - keyboardOverlap
-        let room = max(120, min(geo.size.height, keyboardTop) - top - DockMetrics.centerHeight - DockMetrics.panelGap - 12)
+        var bottom = min(geo.size.height, keyboardTop)
+        if let foldTop = place.foldTop, foldTop > top + DockMetrics.centerHeight { bottom = min(bottom, foldTop) } // panels stop at a fold
+        let room = max(120, bottom - top - DockMetrics.centerHeight - DockMetrics.panelGap - 12)
         return VStack(spacing: DockMetrics.panelGap) {
-            capsule(width: capsuleWidth(geo, center: true), center: true)
-            panelView(room: room, width: capsuleWidth(geo, center: true), below: true)
+            capsule(width: capsuleWidth(place.across, center: true), center: true)
+            panelView(room: room, width: capsuleWidth(place.across, center: true), below: true)
             Spacer(minLength: 0)
         }
         .padding(.top, top)
-        .frame(maxWidth: .infinity)
+        .within(place.across)
+        .transition(.opacity)
+    }
+
+    /// On the side (iPhone Duo): the capsule stands upright on one edge, its panels open beside it.
+    private func sideDock(geo: GeometryProxy, place: DockPlacement, edge: HorizontalEdge) -> some View {
+        let leading = edge == .leading
+        let keyboardTop = geo.size.height + geo.safeAreaInsets.bottom - keyboardOverlap
+        let room = min(place.along.upperBound, keyboardTop - 8) - place.along.lowerBound - 16
+        let panelWidth = max(200, min(place.sideRoom - DockMetrics.capsuleHeight - DockMetrics.panelGap - 30, DockMetrics.maxWidth))
+        return HStack(spacing: DockMetrics.panelGap) {
+            if leading { sideCapsule(edge: edge) }
+            panelView(room: room, width: panelWidth, below: false, edge: edge)
+            if !leading { sideCapsule(edge: edge) }
+        }
+        .padding(leading ? .leading : .trailing, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leading ? .leading : .trailing)
+        .alongside(place.along)
+        .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.6, anchor: leading ? .leading : .trailing)),
+                                removal: .opacity.combined(with: .scale(scale: 0.4, anchor: leading ? .leading : .trailing))))
+    }
+
+    /// At rest on the side: an upright line on the dock's edge. Tap it or swipe on it to wake the dock.
+    private func sideRestLine(place: DockPlacement, edge: HorizontalEdge) -> some View {
+        ZStack(alignment: .top) {
+            Capsule().fill(DockColors.rest)
+            if tab.isLoading {
+                Capsule().fill(siteColor).frame(height: max(10, 110 * tab.progress))
+                    .animation(.easeOut(duration: 0.2), value: tab.progress)
+            }
+        }
+        .frame(width: 5, height: 110)
+        .overlay(Capsule().stroke(DockColors.restRim, lineWidth: 1))
+        .frame(width: 30, height: 200)
+        .contentShape(Rectangle())
+        .onTapGesture { model.wakeDock() }
+        .gesture(DragGesture(minimumDistance: 10).onEnded { v in if abs(v.translation.width) > 10 { model.wakeDock() } })
+        .accessibilityElement()
+        .accessibilityLabel("Show browser controls")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { model.wakeDock() }
+        .padding(edge == .leading ? .leading : .trailing, 2)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: edge == .leading ? .leading : .trailing)
+        .alongside(place.along)
         .transition(.opacity)
     }
 
     /// At rest: a short line, like a handle. Tap it or swipe up on it to wake the dock.
-    private var restLine: some View {
+    private func restLine(place: DockPlacement) -> some View {
         VStack {
             Spacer()
             ZStack(alignment: .leading) {
@@ -233,6 +301,7 @@ struct BrowserScreen: View {
             .accessibilityAction { model.wakeDock() }
         }
         .padding(.bottom, 2)
+        .within(place.across)
         .transition(.opacity)
     }
 
@@ -307,6 +376,64 @@ struct BrowserScreen: View {
                 let dx = v.translation.width, dy = v.translation.height
                 if abs(dx) > abs(dy), abs(dx) > 50 { model.cycleTab(dx < 0 ? 1 : -1) }
                 else if dy < -40 { openPanel(.spread) }
+            }
+        )
+    }
+
+    /// The capsule standing on one edge: the same controls, top to bottom, with Back first.
+    /// The address shows when you tap Search, in the capsule above the keyboard.
+    private func sideCapsule(edge: HorizontalEdge) -> some View {
+        VStack(spacing: 2) {
+            DockIconButton(systemName: "chevron.backward", label: "Back") { tab.webView.goBack() }
+                .disabled(!tab.canGoBack)
+            DockIconButton(systemName: "magnifyingglass", label: "Search or type an address") {
+                typingFromSide = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focus = .address }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { if focus != .address { typingFromSide = false } }
+            }
+                .accessibilityValue(tab.url?.siteName ?? "")
+            if let url = tab.url, ["http", "https"].contains(url.scheme ?? "") {
+                let on = model.isBookmarked(url)
+                DockIconButton(systemName: on ? "star.fill" : "star", label: on ? "Remove bookmark" : "Bookmark this page",
+                               tint: on ? siteColor : DockColors.ink) { model.toggleBookmark(for: tab) }
+            }
+            if ringVisible {
+                DownloadRing(downloads: downloads, color: siteColor) { openPanel(.library, tab: .downloads) }
+            }
+            TabDots(tabs: model.tabs, activeID: model.activeID, color: siteColor, vertical: true)
+                .onTapGesture { togglePanel(.spread) }
+                .accessibilityElement()
+                .accessibilityLabel("\(model.tabs.count) tabs")
+                .accessibilityHint("Shows all tabs")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { togglePanel(.spread) }
+            DockIconButton(systemName: "square.grid.2x2", label: "Bookmarks and downloads",
+                           tint: DockColors.ink, highlighted: panel == .library) { togglePanel(.library) }
+        }
+        .padding(.vertical, 6)
+        .frame(width: DockMetrics.capsuleHeight)
+        .background(DockColors.cap, in: Capsule())
+        .overlay(Capsule().strokeBorder(DockColors.hairline, lineWidth: 0.5))
+        .overlay(alignment: edge == .leading ? .trailing : .leading) {
+            // While a page loads, a thin line in the site's color runs down the inner side.
+            if tab.isLoading {
+                GeometryReader { g in
+                    Capsule().fill(siteColor).frame(width: 2, height: max(12, g.size.height * tab.progress))
+                }
+                .frame(width: 2)
+                .padding(.vertical, 26)
+                .padding(edge == .leading ? .trailing : .leading, 3)
+                .animation(.easeOut(duration: 0.2), value: tab.progress)
+            }
+        }
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.5 : 0.16), radius: 16, y: 6)
+        .contextMenu { capsuleMenu }
+        // Swipe along the capsule to change tabs; swipe across it to see them all.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24).onEnded { v in
+                let dx = v.translation.width, dy = v.translation.height
+                if abs(dy) > abs(dx), abs(dy) > 50 { model.cycleTab(dy < 0 ? 1 : -1) }
+                else if abs(dx) > 40 { openPanel(.spread) }
             }
         )
     }
@@ -387,7 +514,7 @@ struct BrowserScreen: View {
     }
 
     @ViewBuilder
-    private func panelView(room: CGFloat, width: CGFloat, below: Bool) -> some View {
+    private func panelView(room: CGFloat, width: CGFloat, below: Bool, edge: HorizontalEdge? = nil) -> some View {
         let maxHeight = max(120, room)
         let shown: AnyView? = {
             if showSuggestions {
@@ -417,7 +544,8 @@ struct BrowserScreen: View {
                 .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(DockColors.hairline, lineWidth: 0.5))
                 .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .shadow(color: .black.opacity(colorScheme == .dark ? 0.5 : 0.16), radius: 18, y: 6)
-                .transition(.opacity.combined(with: .offset(y: below ? -8 : 8)))
+                .transition(.opacity.combined(with: edge == nil ? .offset(y: below ? -8 : 8)
+                                                                : .offset(x: edge == .leading ? -8 : 8)))
         }
     }
 }
@@ -452,27 +580,30 @@ struct TabDots: View {
     let tabs: [BrowserTab]
     let activeID: UUID?
     let color: Color
-    private let maxDots = 7
+    /// Upright, in the side dock (iPhone Duo).
+    var vertical = false
+    private var maxDots: Int { vertical ? 5 : 7 }
 
     var body: some View {
         let index = tabs.firstIndex { $0.id == activeID } ?? 0
         // With many tabs, show a window of dots around the current one.
         let start = max(0, min(index - maxDots / 2, tabs.count - maxDots))
         let shown = Array(tabs[start..<min(tabs.count, start + maxDots)])
-        HStack(spacing: 4) {
+        let stack = vertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+        stack {
             ForEach(shown) { t in
+                let long: CGFloat = t.id == activeID ? 16 : 6
                 Capsule()
                     .fill(t.id == activeID ? color : DockColors.muted.opacity(0.45))
-                    .frame(width: t.id == activeID ? 16 : 6, height: 6)
+                    .frame(width: vertical ? 6 : long, height: vertical ? long : 6)
             }
             if tabs.count > maxDots {
                 Text("\(tabs.count)").font(.system(size: 10, weight: .semibold)).foregroundStyle(DockColors.muted)
             }
         }
         .animation(.snappy, value: activeID)
-        .frame(minWidth: 30)
-        .frame(height: 44)
-        .padding(.horizontal, 6)
+        .frame(minWidth: vertical ? 44 : 30, minHeight: vertical ? 30 : 44)
+        .padding(vertical ? .vertical : .horizontal, 6)
         .contentShape(Rectangle())
     }
 }

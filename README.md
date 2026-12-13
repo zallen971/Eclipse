@@ -50,6 +50,10 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
 - Scroll down to read and the dock rests as a short line; scroll up, tap the line, or open a page and it
   comes back.
 - On a new tab, the capsule sits in the middle as the search field, with your favorites beneath it.
+- **iPhone Duo:** like the system bars, the dock stands on the side of the outer display, and of the inner
+  display in landscape (back, search, star, tab dots, library, top to bottom). Tap the magnifying glass to
+  type an address in the usual capsule above the keyboard. While the phone is partly folded, the dock and
+  its panels stay on one side of the fold. On other iPhones and iPads nothing changes.
 - Tap the address to type. Suggestions from your history and bookmarks appear as you type.
 - **Tabs:** tap the dots to see every tab as a picture of its page (with a + for a new tab), or swipe
   sideways on the capsule to switch tabs.
@@ -143,7 +147,8 @@ Windows code-signing certificate and an Apple Developer ID; see https://www.elec
 
 ## iOS
 
-Requires a Mac with Xcode 15 or newer.
+Requires a Mac with Xcode 27.1 or newer (the iOS 27.1 SDK, for iPhone Duo's fold and camera regions).
+The app still runs on iOS 17 and later.
 
 ```bash
 brew install xcodegen
@@ -199,6 +204,7 @@ ios/
   Eclipse/EclipseApp.swift
   Eclipse/BrowserModel.swift  tabs, navigation, bookmarks
   Eclipse/ContentView.swift   the browser screen and the dock
+  Eclipse/Fold.swift          where the dock goes on iPhone Duo (side, fold, cameras)
   Eclipse/Panels.swift        suggestions, tab spread, library
   Eclipse/Pages.swift         start page and error page
   Eclipse/Downloads.swift     downloads
