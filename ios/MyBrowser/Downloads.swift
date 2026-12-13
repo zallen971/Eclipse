@@ -25,7 +25,7 @@ final class DownloadItem: ObservableObject, Identifiable {
 }
 
 /// Saves downloads into the app's Documents/Downloads folder. That folder shows up in the
-/// Files app under On My iPhone › My Browser (see the Info.plist keys in project.yml).
+/// Files app under On My iPhone › Eclipse (see the Info.plist keys in project.yml).
 @MainActor
 final class DownloadStore: NSObject, ObservableObject, WKDownloadDelegate {
     @Published private(set) var items: [DownloadItem] = []   // newest first

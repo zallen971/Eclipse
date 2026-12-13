@@ -7,8 +7,8 @@
 //
 // The iOS app reads and writes the same format (ios/MyBrowser/Sync.swift). Keep them in step.
 //
-//   <folder>/My Browser Sync/key.json         how to turn the passphrase into the key
-//   <folder>/My Browser Sync/<device id>.sync one per device: base64(nonce | ciphertext | tag)
+//   <folder>/Eclipse Sync/key.json         how to turn the passphrase into the key
+//   <folder>/Eclipse Sync/<device id>.sync one per device: base64(nonce | ciphertext | tag)
 //
 // Encryption: AES-256-GCM with a 12-byte random nonce per write. The key comes from the
 // passphrase through PBKDF2-HMAC-SHA256 with a random salt. Nobody without the passphrase,
@@ -17,7 +17,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const FOLDER_NAME = 'My Browser Sync';
+const FOLDER_NAME = 'Eclipse Sync';
 const FORMAT = 1;
 const ITERATIONS = 600000;
 const CHECK_TEXT = 'my-browser-sync';

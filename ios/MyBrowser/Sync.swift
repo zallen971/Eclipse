@@ -9,12 +9,12 @@ import UniformTypeIdentifiers
 // file into the folder and reads everyone else's, so two devices never edit the same file.
 //
 // This is the same format as the desktop browser (desktop/sync.js). Keep them in step:
-//   <folder>/My Browser Sync/key.json          salt and settings for turning the passphrase into the key
-//   <folder>/My Browser Sync/<device id>.sync  one per device: base64(nonce | ciphertext | tag)
+//   <folder>/Eclipse Sync/key.json          salt and settings for turning the passphrase into the key
+//   <folder>/Eclipse Sync/<device id>.sync  one per device: base64(nonce | ciphertext | tag)
 // AES-256-GCM, with the key from PBKDF2-HMAC-SHA256. Times are milliseconds since 1970.
 
 enum SyncFormat {
-    static let folderName = "My Browser Sync"
+    static let folderName = "Eclipse Sync"
     static let version = 1
     static let iterations = 600_000
     static let checkText = "my-browser-sync"

@@ -1,6 +1,6 @@
 {
-  "name": "my-browser",
-  "productName": "My Browser",
+  "name": "eclipse-browser",
+  "productName": "Eclipse",
   "version": "0.1.0",
   "description": "A simple tabbed web browser built on Electron (Chromium).",
   "main": "main.js",
@@ -13,7 +13,7 @@
   },
   "build": {
     "appId": "com.example.mybrowser",
-    "productName": "My Browser",
+    "productName": "Eclipse",
     "files": [
       "main.js",
       "preload.js",
@@ -59,7 +59,7 @@
   "overrides": {
     "adm-zip": "0.6.1"
   },
-  "desktopName": "my-browser.desktop",
+  "desktopName": "eclipse-browser.desktop",
   "dependencies": {
     "electron-chrome-extensions": "4.10.0",
     "electron-chrome-web-store": "0.13.0"

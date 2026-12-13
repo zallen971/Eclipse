@@ -22,7 +22,7 @@ const { ElectronChromeExtensions } = require('electron-chrome-extensions');
 const { installChromeWebStore, uninstallExtension } = require('electron-chrome-web-store');
 
 // ---- Settings you may want to change ----------------------------------------
-const APP_NAME = 'My Browser';
+const APP_NAME = 'Eclipse';
 // Defaults; each can be changed on the Settings page.
 const SEARCH_ENGINE = 'google'; // one of SEARCH_ENGINES below
 const HOME_PAGE = 'newtab'; // 'newtab' or a URL such as 'https://example.com'
@@ -57,7 +57,18 @@ const DOCK = {
 
 app.setName(APP_NAME);
 // Present as plain Chrome: some sites (and the Chrome Web Store) refuse or degrade for "Electron".
-app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|my-browser|MyBrowser|My Browser)\/[^ ]+/g, '');
+app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|Eclipse|eclipse-browser|my-browser|MyBrowser|My Browser)\/[^ ]+/g, '');
+
+// The browser used to be called "My Browser", and its data (bookmarks, history, extensions, settings,
+// sign-ins) is in a folder with that name. If that's where your data is, keep using it.
+(function keepOldDataFolder() {
+  const appData = app.getPath('appData');
+  if (path.dirname(app.getPath('userData')) !== appData) return; // chosen elsewhere (e.g. tests)
+  const hasData = (dir) => ['bookmarks.json', 'history.json', 'settings.json', 'Preferences'].some((f) => fs.existsSync(path.join(dir, f)));
+  const old = path.join(appData, 'My Browser');
+  const current = path.join(appData, APP_NAME);
+  app.setPath('userData', hasData(old) && !hasData(current) ? old : current);
+})();
 
 // ---- Google sign-in ---------------------------------------------------------
 // Google refuses to sign in browsers built on Electron ("This browser or app may not be

@@ -19,7 +19,7 @@ targets:
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: "My Browser"
+        INFOPLIST_KEY_CFBundleDisplayName: "Eclipse"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         # Downloads are saved to Documents/Downloads; these show that folder in the Files app.
         INFOPLIST_KEY_UIFileSharingEnabled: YES

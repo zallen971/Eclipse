@@ -4,7 +4,7 @@ import Combine
 
 // ---- Settings you may want to change ----------------------------------------
 enum BrowserSettings {
-    static let appName = "My Browser"
+    static let appName = "Eclipse"
     // Defaults; each can be changed in Settings.
     static let defaultSearchEngine: SearchEngine = .google
     static let defaultHomePage = "newtab" // "newtab" (the start page) or a web address

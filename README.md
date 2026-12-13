@@ -1,4 +1,4 @@
-# My Browser
+# Eclipse
 
 A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPhone/iPad** (`ios/`).
 
@@ -51,7 +51,7 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
 - **Tabs:** tap the dots to see every tab as a picture of its page (with a + for a new tab), or swipe
   sideways on the capsule to switch tabs.
 - **Library:** Bookmarks (searchable; touch and hold one for more) and Downloads. Downloads are saved in
-  the Files app under On My iPhone › My Browser › Downloads; tap one to preview it.
+  the Files app under On My iPhone › Eclipse › Downloads; tap one to preview it.
 - **Touch and hold the capsule** for Find on Page, Share, Copy Link, Forward, Reload, New Tab, Close Tab
   Clear Browsing Data and Settings.
 - Extensions are desktop-only: Apple doesn't allow browser extensions in iOS apps other than Safari.
@@ -66,7 +66,7 @@ the app menu on Mac (Cmd+,), or type `browser://settings`. iOS: Settings in the 
 
 **Sync.** Bookmarks, history (the latest 2,000 pages) and settings, between any of your computers, iPhones and
 iPads, through a folder that iCloud Drive, OneDrive, Dropbox or Google Drive already keeps the same on your
-devices. There is no server: each device writes its own file into `My Browser Sync` in that folder and reads the
+devices. There is no server: each device writes its own file into `Eclipse Sync` in that folder and reads the
 others'. The files are encrypted (AES-256-GCM) with a key made from a passphrase you choose (PBKDF2-SHA256, 600,000
 rounds); the cloud service can't read them, and a forgotten passphrase can't be recovered. Removing a bookmark or
 clearing history is passed on to your other devices too. Set it up in Settings › Sync with the same folder and
@@ -113,9 +113,9 @@ npm start          # run the browser
 electron-builder can only make each OS's installer on that OS (a Mac app must be built on a Mac).
 
 ```bash
-npm run dist:win     # on Windows → dist/My Browser Setup 0.1.0.exe
-npm run dist:mac     # on a Mac   → dist/My Browser-0.1.0.dmg
-npm run dist:linux   # on Linux   → dist/My Browser-0.1.0.AppImage and .deb
+npm run dist:win     # on Windows → dist/Eclipse Setup 0.1.0.exe
+npm run dist:mac     # on a Mac   → dist/Eclipse-0.1.0.dmg
+npm run dist:linux   # on Linux   → dist/Eclipse-0.1.0.AppImage and .deb
 ```
 
 **Without owning all three computers:** put this folder in a GitHub repository. The included workflow

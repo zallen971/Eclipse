@@ -351,7 +351,7 @@ struct LibraryPanel: View {
     @ViewBuilder private var downloadsTab: some View {
         if downloads.items.isEmpty {
             EmptyPanelState(title: "No downloads yet",
-                            text: "Files you download are saved in the Files app, under On My iPhone › My Browser › Downloads.")
+                            text: "Files you download are saved in the Files app, under On My iPhone › Eclipse › Downloads.")
         } else {
             FittedScroll(maxHeight: maxHeight - 100, minHeight: min(200, maxHeight - 100)) {
                 LazyVStack(spacing: 0) {
