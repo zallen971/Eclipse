@@ -5,13 +5,18 @@ import Combine
 // ---- Settings you may want to change ----------------------------------------
 enum BrowserSettings {
     static let appName = "My Browser"
-    static let searchURL = "https://www.google.com/search?q="
+    // Defaults; each can be changed in Settings.
+    static let defaultSearchEngine: SearchEngine = .google
+    static let defaultHomePage = "newtab" // "newtab" (the start page) or a web address
 }
 
 struct Bookmark: Codable, Identifiable, Hashable {
     var id: String { url.absoluteString }
-    let title: String
+    var title: String
     let url: URL
+    /// When it was added and last changed, in milliseconds since 1970 (for sync).
+    var added: Double?
+    var modified: Double?
 }
 
 /// A page you visited. Kept on this device only (Application Support/history.json).
@@ -47,6 +52,7 @@ final class BrowserModel: ObservableObject {
     @Published var dockAwake = true
 
     let downloads = DownloadStore()
+    let sync = SyncEngine()
 
     var active: BrowserTab? { tabs.first { $0.id == activeID } }
 
@@ -64,14 +70,28 @@ final class BrowserModel: ObservableObject {
            let saved = try? JSONDecoder().decode([HistoryEntry].self, from: data) {
             history = saved
         }
+        // Sync needs to know when each bookmark was added; bookmarks saved before sync lack it.
+        if bookmarks.contains(where: { $0.added == nil || $0.modified == nil }) {
+            let now = Date().ms
+            let count = bookmarks.count
+            bookmarks = bookmarks.enumerated().map { i, b in
+                var b = b
+                b.added = b.added ?? now - Double(count - i)
+                b.modified = b.modified ?? b.added
+                return b
+            }
+        }
+        sync.model = self
+        SettingsStore.shared.onChange = { [weak self] in self?.sync.syncSoon() }
         newTab()
     }
 
     // MARK: Tabs
 
+    /// Opens a tab: at `url`, or else at the home page (the start page unless Settings says otherwise).
     func newTab(url: URL? = nil) {
         active?.captureSnapshot()
-        let tab = BrowserTab(url: url, browser: self)
+        let tab = BrowserTab(url: url ?? SettingsStore.shared.homeURL, browser: self)
         tabs.append(tab)
         activeID = tab.id
         dockAwake = true
@@ -129,13 +149,13 @@ final class BrowserModel: ObservableObject {
             return URL(string: scheme + text)
         }
         let query = text.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? text
-        return URL(string: BrowserSettings.searchURL + query)
+        return URL(string: SettingsStore.shared.searchEngine.searchURL + query)
     }
 
     /// True if the text would be opened as an address rather than searched for.
     static func looksLikeAddress(_ text: String) -> Bool {
         guard let url = url(from: text) else { return false }
-        return !url.absoluteString.hasPrefix(BrowserSettings.searchURL)
+        return !url.absoluteString.hasPrefix(SettingsStore.shared.searchEngine.searchURL)
     }
 
     // MARK: The dock
@@ -165,14 +185,26 @@ final class BrowserModel: ObservableObject {
     func toggleBookmark(for tab: BrowserTab) {
         guard let url = tab.url, ["http", "https"].contains(url.scheme ?? "") else { return }
         if let i = bookmarks.firstIndex(where: { $0.url == url }) {
-            bookmarks.remove(at: i)
+            removeBookmark(bookmarks[i])
         } else {
-            bookmarks.append(Bookmark(title: tab.title.isEmpty ? (url.host ?? url.absoluteString) : tab.title, url: url))
+            let now = Date().ms
+            bookmarks.append(Bookmark(title: tab.title.isEmpty ? (url.host ?? url.absoluteString) : tab.title, url: url,
+                                      added: now, modified: now))
+            sync.bookmarkAdded(url.absoluteString)
         }
     }
 
     func removeBookmark(_ bookmark: Bookmark) {
         bookmarks.removeAll { $0.id == bookmark.id }
+        sync.bookmarkRemoved(bookmark.url.absoluteString) // so sync removes it on your other devices too
+    }
+
+    /// Sync's merged bookmarks replace these (only if something changed).
+    func applySynced(bookmarks merged: [SyncBookmark]) {
+        let next = merged.compactMap { b in
+            URL(string: b.url).map { Bookmark(title: b.title, url: $0, added: b.added, modified: b.modified) }
+        }
+        if next != bookmarks { bookmarks = next }
     }
 
     private func saveBookmarks() {
@@ -206,10 +238,39 @@ final class BrowserModel: ObservableObject {
         saveHistorySoon()
     }
 
-    func clearHistory() {
-        history = []
-        historySave?.cancel()
-        try? FileManager.default.removeItem(at: Self.historyFile)
+    /// Sync's merged history replaces this device's (only if something changed).
+    func applySynced(history merged: [SyncHistory]) {
+        let next = merged.compactMap { h in
+            URL(string: h.url).map { HistoryEntry(url: $0, title: h.title, visits: h.visits, last: Date(ms: h.last)) }
+        }
+        guard next != history else { return }
+        history = next
+        saveHistorySoon()
+    }
+
+    /// Settings › Clear Browsing Data. Unlike the desktop app, iOS can clear cookies, site
+    /// data and the cache for just the chosen time range too.
+    func clearBrowsingData(range: ClearRange, history clearHistory: Bool, cookies: Bool, cache: Bool, downloads clearDownloads: Bool) async {
+        let now = Date()
+        let from = range.start(before: now)
+        if clearHistory {
+            history.removeAll { $0.last >= from }
+            saveHistorySoon()
+            sync.historyCleared(from: from, to: now) // and on your other synced devices
+        }
+        var types = Set<String>()
+        if cookies {
+            types.formUnion([WKWebsiteDataTypeCookies, WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeSessionStorage,
+                             WKWebsiteDataTypeIndexedDBDatabases, WKWebsiteDataTypeWebSQLDatabases,
+                             WKWebsiteDataTypeServiceWorkerRegistrations, WKWebsiteDataTypeFileSystem])
+        }
+        if cache {
+            types.formUnion([WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache])
+        }
+        if !types.isEmpty {
+            await WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: from)
+        }
+        if clearDownloads { downloads.clearFinished(since: from) }
     }
 
     private func saveHistorySoon() {

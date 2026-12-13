@@ -18,6 +18,8 @@
       "main.js",
       "preload.js",
       "signin-preload.js",
+      "settings-preload.js",
+      "sync.js",
       "ui/**/*",
       "build/icon.png"
     ],

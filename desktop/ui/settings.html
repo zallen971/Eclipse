@@ -1,0 +1,186 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Settings</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src file:">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff; --ink: #16181d; --muted: #737882; --group: #f5f6f7; --line: #e6e8eb; --field: #ffffff;
+    --accent: #16181d; --on-accent: #ffffff; --danger: #c42b1c; --ok: #1a7f45; --focus: #3b82f6;
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #16181d; --ink: #ecedef; --muted: #979ca5; --group: #1f2126; --line: #2c2f35; --field: #16181d;
+      --accent: #ecedef; --on-accent: #16181d; --danger: #ff6b5e; --ok: #4cc38a; --focus: #7aa7ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); }
+  /* Leave room at the bottom for the floating dock. */
+  main { max-width: 640px; margin: 0 auto; padding: 56px 28px 160px; }
+  h1 { font-size: 26px; font-weight: 650; letter-spacing: -.01em; margin: 0 0 28px; }
+  h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px 4px; }
+  section { margin-bottom: 36px; scroll-margin-top: 24px; }
+  .group { background: var(--group); border-radius: 14px; overflow: hidden; transition: box-shadow .6s; }
+  section.flash .group { box-shadow: 0 0 0 2px var(--focus); }
+  .row { display: flex; align-items: center; gap: 16px; padding: 13px 16px; min-height: 52px; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .row.stack { flex-direction: column; align-items: stretch; gap: 10px; }
+  .label { flex: 1; min-width: 0; }
+  .label b { display: block; font-weight: 550; }
+  .label small, .hint { display: block; color: var(--muted); font-size: 12.5px; margin-top: 1px; }
+  .hint { margin: 10px 4px 0; }
+  .path { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+
+  select, input[type=text], input[type=url], input[type=password] {
+    font: inherit; color: var(--ink); background: var(--field); border: 1px solid var(--line); border-radius: 10px;
+    height: 34px; padding: 0 10px; outline: none;
+  }
+  select:focus-visible, input:focus-visible { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+  input[type=text], input[type=url], input[type=password] { width: 100%; }
+  input[type=checkbox], input[type=radio] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); flex: none; }
+  label.check { display: flex; align-items: flex-start; gap: 12px; padding: 11px 16px; cursor: default; }
+  label.check + label.check { border-top: 1px solid var(--line); }
+  .row.stack label.check + label.check { border-top: 0; }
+  label.check input { margin-top: 2px; }
+
+  button {
+    font: inherit; font-weight: 550; height: 34px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--field); color: var(--ink); flex: none;
+  }
+  button:hover:not(:disabled) { border-color: var(--muted); }
+  button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  button.danger { color: var(--danger); }
+  button:disabled { opacity: .5; }
+  .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .actions .status { font-size: 12.5px; color: var(--muted); }
+  .status.ok { color: var(--ok); }
+  .error { color: var(--danger); font-size: 13px; }
+  .device { display: flex; align-items: baseline; gap: 8px; }
+  .device .when { margin-left: auto; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+  .homeurl { display: flex; gap: 8px; margin-left: 28px; }
+  [hidden] { display: none !important; }
+  @media (prefers-reduced-motion: reduce) { .group { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Settings</h1>
+
+  <section id="general" aria-labelledby="h-general">
+    <h2 id="h-general">General</h2>
+    <div class="group">
+      <div class="row">
+        <div class="label"><b id="engine-label">Search engine</b><small>Used when you type something that isn’t a web address.</small></div>
+        <select id="engine" aria-labelledby="engine-label"></select>
+      </div>
+      <div class="row stack" role="radiogroup" aria-labelledby="home-label">
+        <div class="label"><b id="home-label">Home page</b><small>What new windows open to, and where Home takes you.</small></div>
+        <label class="check" style="padding:0"><input type="radio" name="home" value="newtab" id="home-newtab"> New tab page</label>
+        <label class="check" style="padding:0"><input type="radio" name="home" value="url" id="home-url"> A specific page</label>
+        <div class="homeurl">
+          <input type="url" id="homeurl" placeholder="https://example.com" aria-label="Home page address" spellcheck="false">
+          <button id="homesave">Save</button>
+        </div>
+        <div class="error" id="homeerr" hidden>Enter a full web address, starting with https://</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="privacy" aria-labelledby="h-privacy">
+    <h2 id="h-privacy">Privacy</h2>
+    <div class="group">
+      <div class="row">
+        <div class="label"><b id="range-label">Clear browsing data</b><small>Choose what to remove, and from how far back.</small></div>
+        <select id="range" aria-labelledby="range-label">
+          <option value="hour">Last hour</option>
+          <option value="day">Last 24 hours</option>
+          <option value="week">Last 7 days</option>
+          <option value="month">Last 4 weeks</option>
+          <option value="all">All time</option>
+        </select>
+      </div>
+      <label class="check"><input type="checkbox" id="c-history" checked><span class="label"><b>Browsing history</b><small>Pages suggested as you type. Bookmarks are kept.</small></span></label>
+      <label class="check"><input type="checkbox" id="c-cookies" checked><span class="label"><b>Cookies and site data</b><small>Signs you out of most sites.</small></span></label>
+      <label class="check"><input type="checkbox" id="c-cache" checked><span class="label"><b>Cached images and files</b><small>Frees up space. Some sites may load more slowly the next time.</small></span></label>
+      <label class="check"><input type="checkbox" id="c-downloads"><span class="label"><b>Downloads list</b><small>Only the list. Downloaded files stay where they are.</small></span></label>
+      <label class="check"><input type="checkbox" id="c-permissions"><span class="label"><b>Site permissions</b><small>Your answers to sites asking for your camera, location and so on.</small></span></label>
+      <div class="row stack">
+        <div class="hint" id="allnote" style="margin:0">Cookies, site data and cached files are always cleared completely, whatever time range you choose.</div>
+        <div class="hint" id="syncnote" style="margin:0" hidden>History is also cleared on your other synced devices.</div>
+        <div class="actions"><button class="primary" id="clear">Clear data</button><span class="status" id="clearstatus" role="status"></span></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="sync" aria-labelledby="h-sync">
+    <h2 id="h-sync">Sync</h2>
+    <div class="group" id="sync-off">
+      <div class="row stack">
+        <div class="label"><b>Your bookmarks, history and settings on all your devices</b>
+          <small>Sync works through a folder that iCloud Drive, OneDrive, Dropbox or Google Drive already keeps the same on your devices.
+          Everything in it is encrypted with a passphrase only you know, so the cloud service can’t read it.</small></div>
+        <div class="actions"><button class="primary" id="setup">Set up sync…</button></div>
+      </div>
+    </div>
+
+    <div class="group" id="sync-setup" hidden>
+      <div class="row">
+        <div class="label"><b>Folder</b><span class="path" id="setup-folder"></span></div>
+        <button id="setup-change">Change…</button>
+      </div>
+      <div class="row stack">
+        <div class="label" id="setup-join-text"><b>Join your other devices</b><small>This folder already has synced data. Enter the passphrase you chose when you set it up.</small></div>
+        <div class="label" id="setup-new-text"><b>Choose a passphrase</b><small>You’ll enter it once on each device. Keep it somewhere safe: if you forget it, it can’t be recovered, and you’d have to start sync over.</small></div>
+        <input type="password" id="pass1" placeholder="Passphrase (at least 8 characters)" aria-label="Passphrase" autocomplete="new-password">
+        <input type="password" id="pass2" placeholder="Type it again" aria-label="Confirm passphrase" autocomplete="new-password">
+        <div class="error" id="setup-error" role="alert" hidden></div>
+        <div class="actions">
+          <button class="primary" id="setup-go">Start syncing</button>
+          <button id="setup-cancel">Cancel</button>
+          <span class="status" id="setup-status" role="status"></span>
+        </div>
+      </div>
+    </div>
+
+    <div id="sync-on" hidden>
+      <div class="group">
+        <div class="row">
+          <div class="label"><b id="sync-status">Synced</b><small id="sync-detail"></small></div>
+          <button id="syncnow">Sync now</button>
+        </div>
+        <div class="row">
+          <div class="label"><b>Folder</b><span class="path" id="sync-folder"></span></div>
+          <button id="showfolder">Show</button>
+        </div>
+      </div>
+      <div class="hint" style="margin:18px 4px 8px">What to sync</div>
+      <div class="group">
+        <label class="check"><input type="checkbox" id="k-bookmarks"><span class="label"><b>Bookmarks</b></span></label>
+        <label class="check"><input type="checkbox" id="k-history"><span class="label"><b>History</b><small>The most recent 2,000 pages.</small></span></label>
+        <label class="check"><input type="checkbox" id="k-settings"><span class="label"><b>Settings</b><small>Search engine and home page.</small></span></label>
+      </div>
+      <div class="hint" style="margin:18px 4px 8px">Devices</div>
+      <div class="group" id="devices"></div>
+      <div class="hint error" id="unreadable" hidden></div>
+      <div class="actions" style="margin-top:14px">
+        <button class="danger" id="syncoff">Turn off sync…</button>
+        <span id="offconfirm" hidden class="actions">
+          <span class="status">Your data stays on this device and your others.</span>
+          <button class="danger" id="offyes">Turn off</button><button id="offno">Cancel</button>
+        </span>
+      </div>
+    </div>
+  </section>
+
+  <section id="about" aria-labelledby="h-about">
+    <h2 id="h-about">About</h2>
+    <div class="group"><div class="row"><div class="label"><b id="about-name"></b><small id="about-detail"></small></div></div></div>
+  </section>
+</main>
+<script src="settings.js"></script>
+</body>
+</html>

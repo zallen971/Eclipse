@@ -21,8 +21,8 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
 - **Tab spread:** rest the pointer on the dots and every tab fans out above the capsule as a picture of
   its page. Click one to switch, middle-click to close. Ctrl+Tab shows the spread briefly as you cycle.
 - **Suggestions as you type:** pages you have visited and your favorites appear under the address as you
-  type, best match first. Arrow keys pick one, Enter opens it. History stays on your computer; clear it
-  from **History → Clear History…** (Ctrl/Cmd+Shift+Delete).
+  type, best match first. Arrow keys pick one, Enter opens it. History stays on your computer (unless you
+  turn on sync); clear it from **History → Clear Browsing Data…** (Ctrl/Cmd+Shift+Delete).
 - **Find in page:** Ctrl/Cmd+F turns the capsule into a search field with a match count. Enter / Shift+Enter
   (or Ctrl/Cmd+G / Shift+G) move between matches; Esc closes it.
 - **Library menu:** the four-square button in the capsule opens one panel with three tabs:
@@ -53,8 +53,26 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
 - **Library:** Bookmarks (searchable; touch and hold one for more) and Downloads. Downloads are saved in
   the Files app under On My iPhone › My Browser › Downloads; tap one to preview it.
 - **Touch and hold the capsule** for Find on Page, Share, Copy Link, Forward, Reload, New Tab, Close Tab
-  and Clear History.
+  Clear Browsing Data and Settings.
 - Extensions are desktop-only: Apple doesn't allow browser extensions in iOS apps other than Safari.
+
+**Settings & Privacy.** Desktop: Settings in the library menu (the slider button), File › Settings (Ctrl+,) or
+the app menu on Mac (Cmd+,), or type `browser://settings`. iOS: Settings in the dock's menu or the library.
+- Search engine (Google, Bing, DuckDuckGo, Brave Search, Ecosia) and home page (start page or a web address)
+- Clear browsing data from the last hour, day, week, 4 weeks or all time: history, cookies and site data,
+  cached files, the downloads list, and (desktop) site permission answers. Desktop shortcut: Ctrl/Cmd+Shift+Delete.
+  On desktop the time range applies to history and the downloads list; Electron can only clear cookies, site data
+  and the cache completely. On iOS the time range applies to everything. Extensions' own data is never cleared.
+
+**Sync.** Bookmarks, history (the latest 2,000 pages) and settings, between any of your computers, iPhones and
+iPads, through a folder that iCloud Drive, OneDrive, Dropbox or Google Drive already keeps the same on your
+devices. There is no server: each device writes its own file into `My Browser Sync` in that folder and reads the
+others'. The files are encrypted (AES-256-GCM) with a key made from a passphrase you choose (PBKDF2-SHA256, 600,000
+rounds); the cloud service can't read them, and a forgotten passphrase can't be recovered. Removing a bookmark or
+clearing history is passed on to your other devices too. Set it up in Settings › Sync with the same folder and
+passphrase on each device. iPhone and Windows can only share iCloud Drive if iCloud for Windows is installed;
+OneDrive and Dropbox work on iPhone through their apps. Passwords, open tabs and extensions aren't synced.
+Code: `desktop/sync.js` and `ios/MyBrowser/Sync.swift` share one file format and must be kept in step.
 
 **Everything else**
 - Address bar that takes a web address or a search
@@ -65,8 +83,8 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
 
 Desktop shortcuts (Cmd on Mac, Ctrl elsewhere): **T** new tab · **W** close tab · **L** address ·
 **R** reload · **D** bookmark · **F** find · **G / Shift+G** next/previous match · **+ / − / 0** zoom ·
-**Ctrl+Tab** next tab · **Alt+←/→** (Mac: **Cmd+[ / ]**) back/forward · **Shift+Delete** clear history ·
-**Shift+O** bookmarks · **Ctrl+J** (Mac: **Cmd+Shift+J**) downloads.
+**Ctrl+Tab** next tab · **Alt+←/→** (Mac: **Cmd+[ / ]**) back/forward · **Shift+Delete** clear browsing data ·
+**Shift+O** bookmarks · **Ctrl+J** (Mac: **Cmd+Shift+J**) downloads · **,** settings.
 
 **About extensions.** Support comes from the open-source (MIT) libraries
 [electron-chrome-extensions](https://github.com/samuelmaddock/electron-browser-shell) and electron-chrome-web-store.
@@ -133,8 +151,8 @@ or a connected iPhone and press **Run** (⌘R).
 | What | Desktop | iOS |
 |---|---|---|
 | App name | `APP_NAME` in `main.js`, `productName` in `package.json` | `appName` in `BrowserModel.swift`, `CFBundleDisplayName` in `project.yml` |
-| Search engine | `SEARCH_URL` in `main.js` | `searchURL` in `BrowserModel.swift` |
-| Home page | `HOME_PAGE` in `main.js` | — |
+| Search engine (default; also in Settings) | `SEARCH_ENGINE` and `SEARCH_ENGINES` in `main.js` | `defaultSearchEngine` in `BrowserModel.swift`, `SearchEngine` in `Settings.swift` |
+| Home page (default; also in Settings) | `HOME_PAGE` in `main.js` | `defaultHomePage` in `BrowserModel.swift` |
 | App ID | `build.appId` in `package.json` | `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml` |
 | Icon | `desktop/build/icon.png` (1024×1024) | `ios/MyBrowser/Assets.xcassets/AppIcon.appiconset/icon.png` (1024×1024, no transparency) |
 | Look | `desktop/ui/style.css` (colors at the top); dock size, wake distance and timing in `DOCK` in `main.js` | `DockColors` and `DockMetrics` in `ios/MyBrowser/ContentView.swift` |
@@ -151,16 +169,24 @@ arrive with iOS updates, so no action is needed.
 desktop/
   main.js          window, tabs, bookmarks, menus/shortcuts, permission prompts
   preload.js       the small, safe bridge between the UI and main.js
+  sync.js          sync through a cloud folder: encryption, file format, merging
+  settings-preload.js / signin-preload.js   page scripts for the Settings page and Google sign-in
   ui/index.html    the floating dock (address, tabs, buttons)
   ui/ui.js         renders the browser state, sends clicks to main.js
   ui/style.css     browser look (follows the system's light/dark mode)
   ui/newtab.html   start page with favorites (ui/newtab.js renders them)
+  ui/settings.html the Settings page (ui/settings.js)
   build/icon.png   app icon
 ios/
   project.yml                 XcodeGen project definition
   MyBrowser/MyBrowserApp.swift
   MyBrowser/BrowserModel.swift  tabs, navigation, bookmarks
-  MyBrowser/ContentView.swift   all screens
+  MyBrowser/ContentView.swift   the browser screen and the dock
+  MyBrowser/Panels.swift        suggestions, tab spread, library
+  MyBrowser/Pages.swift         start page and error page
+  MyBrowser/Downloads.swift     downloads
+  MyBrowser/Settings.swift      Settings, Clear Browsing Data
+  MyBrowser/Sync.swift          sync through a cloud folder (same format as desktop/sync.js)
   MyBrowser/Assets.xcassets     app icon, accent color
 .github/workflows/build-desktop.yml   builds desktop installers on Windows, Mac and Linux
 ```

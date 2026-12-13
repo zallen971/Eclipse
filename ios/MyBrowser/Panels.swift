@@ -248,16 +248,28 @@ struct LibraryPanel: View {
     var focus: FocusState<DockField?>.Binding
     @Binding var previewURL: URL?
     let maxHeight: CGFloat
+    let onSettings: () -> Void
     let onDone: () -> Void
     @State private var search = ""
 
     var body: some View {
         VStack(spacing: 8) {
-            Picker("Library", selection: $selection) {
-                Text("Bookmarks").tag(LibraryTab.bookmarks)
-                Text("Downloads").tag(LibraryTab.downloads)
+            HStack(spacing: 6) {
+                Picker("Library", selection: $selection) {
+                    Text("Bookmarks").tag(LibraryTab.bookmarks)
+                    Text("Downloads").tag(LibraryTab.downloads)
+                }
+                .pickerStyle(.segmented)
+                Button(action: onSettings) {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 16, weight: .regular))
+                        .frame(width: 36, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(DockColors.ink)
+                .accessibilityLabel("Settings")
             }
-            .pickerStyle(.segmented)
 
             switch selection {
             case .bookmarks: bookmarksTab

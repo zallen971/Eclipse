@@ -8,6 +8,7 @@ final class DownloadItem: ObservableObject, Identifiable {
     enum State { case downloading, finished, cancelled, failed }
 
     let id = UUID()
+    let started = Date()
     @Published var name: String
     @Published var fileURL: URL?
     @Published var received: Int64 = 0
@@ -55,6 +56,11 @@ final class DownloadStore: NSObject, ObservableObject, WKDownloadDelegate {
 
     func clearFinished() {
         items.removeAll { $0.state != .downloading }
+    }
+
+    /// Settings › Clear Browsing Data: forget finished downloads started since `date` (the files stay).
+    func clearFinished(since date: Date) {
+        items.removeAll { $0.state != .downloading && $0.started >= date }
     }
 
     /// Delete the file and forget it.

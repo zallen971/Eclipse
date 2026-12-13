@@ -1,0 +1,210 @@
+// Sync through a folder that a cloud service keeps in step across devices (iCloud Drive,
+// OneDrive, Dropbox, Google Drive). There is no server: each device writes its own
+// encrypted file into the folder and reads everyone else's. Writing only your own file
+// means two devices never edit the same file, so cloud services never make conflicting
+// copies. Each file holds that device's full, merged view, so data also travels through
+// a device that is offline for a while.
+//
+// The iOS app reads and writes the same format (ios/MyBrowser/Sync.swift). Keep them in step.
+//
+//   <folder>/My Browser Sync/key.json         how to turn the passphrase into the key
+//   <folder>/My Browser Sync/<device id>.sync one per device: base64(nonce | ciphertext | tag)
+//
+// Encryption: AES-256-GCM with a 12-byte random nonce per write. The key comes from the
+// passphrase through PBKDF2-HMAC-SHA256 with a random salt. Nobody without the passphrase,
+// the cloud service included, can read the files.
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const FOLDER_NAME = 'My Browser Sync';
+const FORMAT = 1;
+const ITERATIONS = 600000;
+const CHECK_TEXT = 'my-browser-sync';
+const TOMBSTONE_DAYS = 90;     // how long deletions are remembered
+const SYNC_HISTORY_LIMIT = 2000;
+
+const syncDir = (folder) => path.join(folder, FOLDER_NAME);
+const keyFile = (folder) => path.join(syncDir(folder), 'key.json');
+const deviceFile = (folder, id) => path.join(syncDir(folder), `${id}.sync`);
+
+// ---- Encryption -------------------------------------------------------------------
+function deriveKey(passphrase, salt, iterations = ITERATIONS) {
+  return new Promise((resolve, reject) => {
+    crypto.pbkdf2(String(passphrase).normalize('NFC'), salt, iterations, 32, 'sha256', (err, key) => (err ? reject(err) : resolve(key)));
+  });
+}
+function seal(key, text) {
+  const nonce = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+  const body = Buffer.concat([cipher.update(Buffer.from(text, 'utf8')), cipher.final()]);
+  return Buffer.concat([nonce, body, cipher.getAuthTag()]).toString('base64');
+}
+function open(key, b64) {
+  const data = Buffer.from(String(b64).trim(), 'base64');
+  if (data.length < 28) throw new Error('too short');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, data.subarray(0, 12));
+  decipher.setAuthTag(data.subarray(data.length - 16));
+  return Buffer.concat([decipher.update(data.subarray(12, data.length - 16)), decipher.final()]).toString('utf8');
+}
+
+// Is there already a sync set up in this folder? Returns its key file, or null.
+function readKeyFile(folder) {
+  try {
+    const k = JSON.parse(fs.readFileSync(keyFile(folder), 'utf8'));
+    if (k.v !== FORMAT || k.kdf !== 'pbkdf2-sha256' || !k.salt || !k.check) return { unsupported: true };
+    return k;
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    return { unreadable: true };
+  }
+}
+// Starts a new sync in the folder. Returns the key.
+async function createSync(folder, passphrase) {
+  fs.mkdirSync(syncDir(folder), { recursive: true });
+  const salt = crypto.randomBytes(16);
+  const key = await deriveKey(passphrase, salt);
+  const k = { v: FORMAT, kdf: 'pbkdf2-sha256', iterations: ITERATIONS, salt: salt.toString('base64'), check: seal(key, CHECK_TEXT) };
+  writeAtomic(keyFile(folder), JSON.stringify(k, null, 2));
+  return key;
+}
+// Joins the sync in the folder. Returns the key, or null if the passphrase is wrong.
+async function joinSync(folder, passphrase) {
+  const k = readKeyFile(folder);
+  if (!k || k.unsupported || k.unreadable) throw new Error('No sync found in this folder');
+  const key = await deriveKey(passphrase, Buffer.from(k.salt, 'base64'), k.iterations);
+  try { return open(key, k.check) === CHECK_TEXT ? key : null; } catch { return null; }
+}
+
+function writeAtomic(file, text) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
+// ---- Reading and writing device files ----------------------------------------------
+function writeDevice(folder, key, snapshot) {
+  fs.mkdirSync(syncDir(folder), { recursive: true });
+  writeAtomic(deviceFile(folder, snapshot.device.id), seal(key, JSON.stringify(snapshot)));
+}
+// Every other device's snapshot. Files that can't be read are counted, not fatal.
+function readDevices(folder, key, ownId) {
+  const out = { snapshots: [], unreadable: 0 };
+  let names = [];
+  try { names = fs.readdirSync(syncDir(folder)); } catch { return out; }
+  for (const name of names) {
+    if (!name.endsWith('.sync') || name === `${ownId}.sync`) continue;
+    try {
+      const s = JSON.parse(open(key, fs.readFileSync(path.join(syncDir(folder), name), 'utf8')));
+      if (s?.v === FORMAT && s.device?.id) out.snapshots.push(s);
+    } catch { out.unreadable++; }
+  }
+  return out;
+}
+
+// ---- Merging ---------------------------------------------------------------------------
+// The data a device keeps for sync, and what goes in its file:
+//   bookmarks          [{ url, title, added, modified }]  in the order they were added
+//   bookmarkDeletions  [{ url, deleted }]                   so a removal reaches every device
+//   history            [{ url, title, visits, last }]       most recent first
+//   historyClears      [{ from, to }]                       so clearing history reaches every device
+//   settings           { name: { value, modified } }
+// Every rule picks a winner the same way on every device, so all devices settle on the
+// same result whatever order they sync in.
+const num = (v) => (Number.isFinite(v) ? v : 0);
+
+function mergeBookmarks(lists, deletionLists) {
+  const deletions = new Map();
+  for (const d of deletionLists.flat()) {
+    if (d?.url && num(d.deleted) > (deletions.get(d.url) || 0)) deletions.set(d.url, num(d.deleted));
+  }
+  const best = new Map();
+  for (const b of lists.flat()) {
+    if (!b?.url || !/^https?:/.test(b.url)) continue;
+    const next = { url: b.url, title: String(b.title || b.url), added: num(b.added), modified: num(b.modified) };
+    const cur = best.get(b.url);
+    if (!cur) { best.set(b.url, next); continue; }
+    // The newest edit wins (ties: the larger title, so every device picks the same one);
+    // the bookmark keeps its earliest added time, so its place in the list is stable.
+    const added = Math.min(cur.added, next.added);
+    if (next.modified > cur.modified || (next.modified === cur.modified && next.title > cur.title)) best.set(b.url, { ...next, added });
+    else cur.added = added;
+  }
+  const bookmarks = [...best.values()]
+    .filter((b) => !(deletions.get(b.url) >= b.modified))
+    .sort((a, b) => a.added - b.added || (a.url < b.url ? -1 : 1));
+  const cutoff = Date.now() - TOMBSTONE_DAYS * 864e5;
+  const bookmarkDeletions = [...deletions].filter(([url, t]) => t >= cutoff && !bookmarks.some((b) => b.url === url))
+    .map(([url, deleted]) => ({ url, deleted }));
+  return { bookmarks, bookmarkDeletions };
+}
+
+function mergeClears(lists) {
+  const cutoff = Date.now() - TOMBSTONE_DAYS * 864e5;
+  const seen = new Set();
+  return lists.flat()
+    .filter((c) => c && num(c.to) >= cutoff && num(c.to) >= num(c.from))
+    .map((c) => ({ from: num(c.from), to: num(c.to) }))
+    .filter((c) => { const k = `${c.from}-${c.to}`; if (seen.has(k)) return false; seen.add(k); return true; })
+    .sort((a, b) => a.to - b.to);
+}
+const isCleared = (last, clears) => clears.some((c) => last >= c.from && last <= c.to);
+
+function mergeHistory(lists, clears, limit) {
+  const best = new Map();
+  for (const h of lists.flat()) {
+    if (!h?.url || !/^https?:/.test(h.url)) continue;
+    const cur = best.get(h.url);
+    if (!cur) { best.set(h.url, { ...h, visits: num(h.visits), last: num(h.last) }); continue; }
+    // Visits are a count each device has already merged, so take the largest, not the sum.
+    if (num(h.last) > cur.last) { cur.last = num(h.last); if (h.title) cur.title = h.title; }
+    cur.visits = Math.max(cur.visits, num(h.visits));
+  }
+  return [...best.values()].filter((h) => !isCleared(h.last, clears)).sort((a, b) => b.last - a.last).slice(0, limit);
+}
+
+function mergeSettings(maps) {
+  const out = {};
+  for (const m of maps) {
+    for (const [name, s] of Object.entries(m || {})) {
+      if (!s || typeof s !== 'object') continue;
+      const cur = out[name];
+      if (!cur || num(s.modified) > num(cur.modified)) out[name] = { value: s.value, modified: num(s.modified) };
+    }
+  }
+  return out;
+}
+
+// Merges this device's data with the other devices' snapshots. `kinds` says what is
+// synced; what isn't is left exactly as it is here.
+function merge(local, snapshots, kinds) {
+  const all = [local, ...snapshots];
+  const out = { ...local };
+  if (kinds.bookmarks) Object.assign(out, mergeBookmarks(all.map((s) => s.bookmarks || []), all.map((s) => s.bookmarkDeletions || [])));
+  if (kinds.history) {
+    out.historyClears = mergeClears(all.map((s) => s.historyClears || []));
+    // Keep everything this device had (up to its own limit); others' entries fill in.
+    out.history = mergeHistory(all.map((s) => s.history || []), out.historyClears, Math.max(local.history?.length || 0, SYNC_HISTORY_LIMIT));
+  }
+  if (kinds.settings) out.settings = mergeSettings(all.map((s) => s.settings));
+  return out;
+}
+
+// What this device writes to its file.
+function snapshotFor(device, data, kinds) {
+  return {
+    v: FORMAT,
+    device,
+    updated: Date.now(),
+    bookmarks: kinds.bookmarks ? data.bookmarks : [],
+    bookmarkDeletions: kinds.bookmarks ? data.bookmarkDeletions : [],
+    history: kinds.history ? data.history.slice(0, SYNC_HISTORY_LIMIT).map(({ url, title, visits, last }) => ({ url, title: title || '', visits, last })) : [],
+    historyClears: kinds.history ? data.historyClears : [],
+    settings: kinds.settings ? data.settings : {},
+  };
+}
+
+module.exports = {
+  FOLDER_NAME, syncDir, readKeyFile, createSync, joinSync, writeDevice, readDevices,
+  merge, snapshotFor, isCleared, mergeClears, seal, open, deriveKey,
+};

@@ -13,7 +13,7 @@
 // panel is, and the dock view grows by that much, upward or downward.
 const {
   app, BaseWindow, WebContentsView, Menu, ipcMain, dialog, session, shell, clipboard,
-  nativeTheme, screen, nativeImage,
+  nativeTheme, screen, nativeImage, safeStorage,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -23,14 +23,25 @@ const { installChromeWebStore, uninstallExtension } = require('electron-chrome-w
 
 // ---- Settings you may want to change ----------------------------------------
 const APP_NAME = 'My Browser';
-const SEARCH_URL = 'https://www.google.com/search?q=';
+// Defaults; each can be changed on the Settings page.
+const SEARCH_ENGINE = 'google'; // one of SEARCH_ENGINES below
 const HOME_PAGE = 'newtab'; // 'newtab' or a URL such as 'https://example.com'
 const WEB_STORE_URL = 'https://chromewebstore.google.com/category/extensions';
+const SEARCH_ENGINES = {
+  google: { name: 'Google', url: 'https://www.google.com/search?q=' },
+  bing: { name: 'Bing', url: 'https://www.bing.com/search?q=' },
+  duckduckgo: { name: 'DuckDuckGo', url: 'https://duckduckgo.com/?q=' },
+  brave: { name: 'Brave Search', url: 'https://search.brave.com/search?q=' },
+  ecosia: { name: 'Ecosia', url: 'https://www.ecosia.org/search?q=' },
+};
 // -----------------------------------------------------------------------------
 
 const IS_MAC = process.platform === 'darwin';
 const NEWTAB_FILE = path.join(__dirname, 'ui', 'newtab.html');
 const NEWTAB_URL = require('url').pathToFileURL(NEWTAB_FILE).href;
+const SETTINGS_URL = require('url').pathToFileURL(path.join(__dirname, 'ui', 'settings.html')).href;
+const SETTINGS_ADDRESS = 'browser://settings'; // what the address shows for it, and what you can type
+const isSettingsUrl = (url) => String(url).split('#')[0] === SETTINGS_URL;
 
 // Dock geometry, in px. Keep in step with ui/style.css.
 const DOCK = {
@@ -76,6 +87,8 @@ function setupSignIn() {
     event.returnValue = isSignInUrl(event.senderFrame?.url || '') ? FIREFOX_UA : '';
   });
   session.defaultSession.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, 'signin-preload.js') });
+  // The Settings page's bridge to main (it only does anything on that page).
+  session.defaultSession.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, 'settings-preload.js') });
 }
 
 // ---- Bookmarks (stored as JSON in the user's app-data folder) ---------------
@@ -83,6 +96,13 @@ const bookmarksFile = () => path.join(app.getPath('userData'), 'bookmarks.json')
 let bookmarks = [];
 function loadBookmarks() {
   try { bookmarks = JSON.parse(fs.readFileSync(bookmarksFile(), 'utf8')); } catch { bookmarks = []; }
+  // Sync needs to know when each bookmark was added and changed; older files lack it.
+  // Save the times right away, so they don't change on the next start.
+  const now = Date.now();
+  if (bookmarks.some((b) => b.added == null || b.modified == null)) {
+    bookmarks.forEach((b, i) => { b.added ??= now - (bookmarks.length - i); b.modified ??= b.added; });
+    saveBookmarks();
+  }
 }
 function saveBookmarks() {
   fs.mkdirSync(path.dirname(bookmarksFile()), { recursive: true });
@@ -129,6 +149,7 @@ function createWindow() {
   uiView.webContents.once('did-finish-load', () => newTab(homeUrl()));
 
   win.on('resize', layout);
+  win.on('focus', () => { if (Date.now() - syncRun.last > 15000) syncNow(); }); // catch up with other devices
   win.on('maximize', pushState);
   win.on('unmaximize', pushState);
   win.on('closed', () => { win = null; uiView = null; tabs.length = 0; stopCursorWatch(); });
@@ -136,7 +157,10 @@ function createWindow() {
   layout();
 }
 
-function homeUrl() { return HOME_PAGE === 'newtab' ? NEWTAB_URL : HOME_PAGE; }
+function homeUrl() {
+  const home = getSetting('homePage');
+  return home === 'newtab' ? NEWTAB_URL : home;
+}
 
 nativeTheme.on('updated', () => win?.setBackgroundColor(windowBackground()));
 
@@ -302,18 +326,6 @@ function updateHistory(url, fields) {
   const entry = history.find((h) => h.url === url);
   if (entry) { Object.assign(entry, fields); saveHistorySoon(); }
 }
-function clearHistory() {
-  dialog.showMessageBox(win, {
-    type: 'question', buttons: ['Cancel', 'Clear History'], defaultId: 0, cancelId: 0,
-    message: 'Clear your browsing history?',
-    detail: 'This removes every page from the suggestions shown as you type. Favorites are kept.',
-  }).then(({ response }) => {
-    if (response !== 1) return;
-    history = [];
-    clearTimeout(historySaveTimer);
-    fs.rm(historyFile(), { force: true }, () => {});
-  });
-}
 
 // What to show under the address as you type: past pages and favorites that match
 // every word, ranked by how often and how recently you visited them.
@@ -349,7 +361,7 @@ function suggest(query) {
     completes: !/\s/.test(text) && text.length >= 2 && bare.startsWith(text),
   }));
   const asUrl = toUrl(query);
-  const kind = asUrl && !asUrl.startsWith(SEARCH_URL) ? 'open' : 'search';
+  const kind = asUrl && !asUrl.startsWith(searchUrl()) ? 'open' : 'search';
   return { kind, items };
 }
 
@@ -387,7 +399,7 @@ function setupDownloads() {
     const savePath = uniqueDownloadPath(item.getFilename());
     item.setSavePath(savePath);
     const d = {
-      id: ++downloadSeq, name: path.basename(savePath), path: savePath,
+      id: ++downloadSeq, name: path.basename(savePath), path: savePath, started: Date.now(),
       received: 0, total: item.getTotalBytes(), state: 'progressing', item,
     };
     downloads.unshift(d);
@@ -939,13 +951,14 @@ function focusAddress() {
 function toUrl(input) {
   const text = input.trim();
   if (!text) return null;
+  if (/^browser:\/\/settings\/?$/i.test(text)) return SETTINGS_URL;
   if (/^(https?|file|about|data|view-source):/i.test(text)) return text;
   const looksLikeHost = !/\s/.test(text)
     && (/^localhost(:\d+)?(\/|$)/i.test(text)
       || /^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/|$)/.test(text)
       || /^[^\s/]+\.[a-z]{2,}(:\d+)?(\/.*)?$/i.test(text));
   if (looksLikeHost) return (/^localhost|^\d/.test(text) ? 'http://' : 'https://') + text;
-  return SEARCH_URL + encodeURIComponent(text);
+  return searchUrl() + encodeURIComponent(text);
 }
 
 function isNewTabPage(tab) {
@@ -957,6 +970,7 @@ function isErrorPage(tab) {
 }
 function displayUrl(url, tab) {
   if (url === NEWTAB_URL) return '';
+  if (isSettingsUrl(url)) return SETTINGS_ADDRESS;
   if (url.startsWith('data:') && tab?.failedUrl) return tab.failedUrl;
   return url;
 }
@@ -998,14 +1012,23 @@ function toggleBookmark() {
   const url = wc.getURL();
   if (!/^https?:/.test(url)) return;
   const i = bookmarks.findIndex((b) => b.url === url);
-  if (i >= 0) bookmarks.splice(i, 1);
-  else bookmarks.push({ title: wc.getTitle() || url, url });
-  bookmarksChanged();
+  if (i >= 0) removeBookmark(url);
+  else {
+    const now = Date.now();
+    bookmarks.push({ title: wc.getTitle() || url, url, added: now, modified: now });
+    syncState.bookmarkDeletions = syncState.bookmarkDeletions.filter((d) => d.url !== url);
+    bookmarksChanged();
+    syncSoon();
+  }
 }
 
 function removeBookmark(url) {
   bookmarks = bookmarks.filter((b) => b.url !== url);
+  // Remember the removal, so sync removes it on your other devices too.
+  syncState.bookmarkDeletions = syncState.bookmarkDeletions.filter((d) => d.url !== url).concat({ url, deleted: Date.now() });
+  saveSyncState();
   bookmarksChanged();
+  syncSoon();
 }
 
 function bookmarksChanged() {
@@ -1129,6 +1152,7 @@ ipcMain.on('ui', (event, action, arg) => {
     case 'extMenu': showExtensionMenu(String(arg)); break;
     case 'extGet': newTab(WEB_STORE_URL); break;
     case 'extLoadUnpacked': loadUnpackedExtension(); break;
+    case 'openSettings': openSettings(); break;
     case 'winMaximize': if (win) { if (win.isMaximized()) win.unmaximize(); else win.maximize(); } break;
   }
 });
@@ -1173,7 +1197,7 @@ function showPageContextMenu(wc, p) {
     const q = p.selectionText.trim().slice(0, 60);
     items.push(
       { role: 'copy' },
-      { label: `Search for “${q}”`, click: () => newTab(SEARCH_URL + encodeURIComponent(p.selectionText.trim())) },
+      { label: `Search for “${q}”`, click: () => newTab(searchUrl() + encodeURIComponent(p.selectionText.trim())) },
       { type: 'separator' },
     );
   }
@@ -1192,7 +1216,15 @@ function showPageContextMenu(wc, p) {
 // ---- Application menu (also provides the keyboard shortcuts) ----------------
 function buildMenu() {
   const template = [
-    ...(IS_MAC ? [{ role: 'appMenu' }] : []),
+    ...(IS_MAC ? [{
+      role: 'appMenu',
+      submenu: [
+        { role: 'about' }, { type: 'separator' },
+        { id: 'settings', label: 'Settings…', accelerator: 'Cmd+,', click: () => openSettings() },
+        { type: 'separator' }, { role: 'services' }, { type: 'separator' },
+        { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' },
+      ],
+    }] : []),
     {
       label: 'File',
       submenu: [
@@ -1202,6 +1234,7 @@ function buildMenu() {
         { label: 'Open Location…', accelerator: 'CmdOrCtrl+L', click: focusAddress },
         { label: 'Open Location…', accelerator: 'F6', visible: false, acceleratorWorksWhenHidden: true, click: focusAddress },
         { type: 'separator' },
+        ...(IS_MAC ? [] : [{ id: 'settings', label: 'Settings', accelerator: 'Ctrl+,', click: () => openSettings() }, { type: 'separator' }]),
         IS_MAC ? { role: 'close' } : { role: 'quit' },
       ],
     },
@@ -1255,11 +1288,270 @@ function buildMenu() {
     },
     {
       label: 'History',
-      submenu: [{ label: 'Clear History…', accelerator: 'CmdOrCtrl+Shift+Delete', click: clearHistory }],
+      submenu: [{ id: 'clear-data', label: 'Clear Browsing Data…', accelerator: 'CmdOrCtrl+Shift+Delete', click: () => openSettings('privacy') }],
     },
     ...(IS_MAC ? [{ role: 'windowMenu' }] : []),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+// ---- Settings (settings.json; the Settings page is ui/settings.html) ---------------
+// Each setting is stored with when it last changed, so sync can tell which change is newest.
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+const SETTING_DEFAULTS = { searchEngine: SEARCH_ENGINE, homePage: HOME_PAGE };
+const SETTING_VALID = {
+  searchEngine: (v) => Object.hasOwn(SEARCH_ENGINES, v),
+  homePage: (v) => v === 'newtab' || /^https?:\/\/\S+$/i.test(v),
+};
+let settings = {}; // name -> { value, modified }
+function loadSettings() {
+  try { settings = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) || {}; } catch { settings = {}; }
+}
+function saveSettings() {
+  fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
+  fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2));
+}
+function getSetting(name) {
+  const v = settings[name]?.value;
+  return SETTING_VALID[name]?.(v) ? v : SETTING_DEFAULTS[name];
+}
+function setSetting(name, value) {
+  if (!SETTING_VALID[name]?.(value)) return false;
+  settings[name] = { value, modified: Date.now() };
+  saveSettings();
+  syncSoon();
+  pushSettingsPage();
+  return true;
+}
+const searchUrl = () => SEARCH_ENGINES[getSetting('searchEngine')].url;
+
+function openSettings(section = '') {
+  const url = SETTINGS_URL + (section ? `#${section}` : '');
+  const open = tabs.find((t) => isSettingsUrl(t.view.webContents.getURL()));
+  if (open) {
+    switchTab(open.id);
+    if (section) open.view.webContents.executeJavaScript(`window.showSection && showSection(${JSON.stringify(section)})`).catch(() => {});
+  } else newTab(url);
+}
+
+// What the Settings page shows. Sent when it asks, and again whenever something changes.
+function settingsPageState() {
+  return {
+    searchEngine: getSetting('searchEngine'),
+    homePage: getSetting('homePage'),
+    engines: Object.entries(SEARCH_ENGINES).map(([id, e]) => ({ id, name: e.name })),
+    sync: syncPageState(),
+    about: { name: APP_NAME, version: app.getVersion(), chromium: process.versions.chrome, electron: process.versions.electron },
+  };
+}
+function pushSettingsPage() {
+  for (const t of tabs) {
+    const wc = t.view.webContents;
+    if (isSettingsUrl(wc.getURL())) wc.send('settings-state', settingsPageState());
+  }
+}
+
+// Only the Settings page itself may call these (see settings-preload.js).
+ipcMain.handle('settings', async (event, action, arg) => {
+  if (!isSettingsUrl(event.senderFrame?.url || '') || event.senderFrame !== event.sender.mainFrame) return null;
+  switch (action) {
+    case 'get': return settingsPageState();
+    case 'set': return setSetting(String(arg?.name), arg?.value);
+    case 'clear': return clearBrowsingData(arg || {});
+    case 'syncChoose': return chooseSyncFolder();
+    case 'syncStart': return startSyncIn(arg || {});
+    case 'syncNow': await syncNow(); return syncPageState();
+    case 'syncKinds': return setSyncKinds(arg || {});
+    case 'syncOff': return turnOffSync();
+    case 'openFolder': if (syncState.folder) shell.openPath(syncState.folder); return true;
+  }
+  return null;
+});
+
+// ---- Clear browsing data ------------------------------------------------------------
+const CLEAR_RANGES = { hour: 36e5, day: 864e5, week: 7 * 864e5, month: 28 * 864e5, all: Infinity };
+async function clearBrowsingData({ range = 'hour', history: clearHist, cookies, cache, downloads: clearDl, permissions }) {
+  const now = Date.now();
+  const span = CLEAR_RANGES[range] ?? CLEAR_RANGES.hour;
+  const from = span === Infinity ? 0 : now - span;
+  const ses = session.defaultSession;
+  if (clearHist) {
+    history = history.filter((h) => !(h.last >= from));
+    saveHistorySoon();
+    // Remembered so sync clears the same time span on your other devices.
+    syncState.historyClears.push({ from, to: now });
+    saveSyncState();
+    syncSoon();
+  }
+  // Electron can only clear cookies, site data and the cache entirely, whatever the range.
+  // Extensions' own storage is kept: clearing it would reset or break them.
+  const excludeOrigins = [...extKnown.keys()].map((id) => `chrome-extension://${id}`);
+  if (cookies) {
+    await ses.clearData({
+      dataTypes: ['cookies', 'localStorage', 'indexedDB', 'serviceWorkers', 'fileSystems', 'webSQL', 'backgroundFetch'],
+      ...(excludeOrigins.length ? { excludeOrigins } : {}),
+    });
+  }
+  if (cache) {
+    await ses.clearData({ dataTypes: ['cache'], ...(excludeOrigins.length ? { excludeOrigins } : {}) });
+    await ses.clearCache();
+  }
+  if (clearDl) {
+    for (let i = downloads.length - 1; i >= 0; i--) {
+      if (downloads[i].state !== 'progressing' && downloads[i].started >= from) downloads.splice(i, 1);
+    }
+    pushDownloads(true);
+  }
+  if (permissions) decisions.clear();
+  return { ok: true };
+}
+
+// ---- Sync through a cloud folder (see sync.js) -----------------------------------------
+const Sync = require('./sync');
+const syncStateFile = () => path.join(app.getPath('userData'), 'sync.json');
+let syncState = { deviceId: '', folder: null, key: null, kinds: { bookmarks: true, history: true, settings: true }, bookmarkDeletions: [], historyClears: [], written: '' };
+const syncRun = { busy: false, last: 0, error: null, devices: [], unreadable: 0, timer: null, soon: null };
+function loadSyncState() {
+  try { Object.assign(syncState, JSON.parse(fs.readFileSync(syncStateFile(), 'utf8'))); } catch { /* first run */ }
+  if (!syncState.deviceId) { syncState.deviceId = require('crypto').randomUUID(); saveSyncState(); }
+}
+function saveSyncState() {
+  fs.mkdirSync(path.dirname(syncStateFile()), { recursive: true });
+  fs.writeFileSync(syncStateFile(), JSON.stringify(syncState, null, 2));
+}
+// The key is kept encrypted by the operating system (Keychain, Windows DPAPI, or the Linux keyring).
+function storeKey(key) {
+  const b64 = key.toString('base64');
+  syncState.key = safeStorage.isEncryptionAvailable()
+    ? { os: true, data: safeStorage.encryptString(b64).toString('base64') }
+    : { os: false, data: b64 };
+}
+function loadKey() {
+  const k = syncState.key;
+  if (!k?.data) return null;
+  try { return Buffer.from(k.os ? safeStorage.decryptString(Buffer.from(k.data, 'base64')) : k.data, 'base64'); } catch { return null; }
+}
+const PLATFORM_NAMES = { win32: 'Windows', darwin: 'Mac', linux: 'Linux' };
+const thisDevice = () => ({ id: syncState.deviceId, name: require('os').hostname(), platform: PLATFORM_NAMES[process.platform] || process.platform });
+
+function syncPageState() {
+  return {
+    on: !!syncState.folder,
+    folder: syncState.folder,
+    kinds: syncState.kinds,
+    busy: syncRun.busy,
+    last: syncRun.last,
+    error: syncRun.error,
+    unreadable: syncRun.unreadable,
+    device: thisDevice(),
+    devices: syncRun.devices,
+  };
+}
+
+async function chooseSyncFolder() {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Choose a folder to sync through',
+    message: 'Pick a folder inside iCloud Drive, OneDrive, Dropbox or Google Drive.',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const folder = r.filePaths[0];
+  const k = Sync.readKeyFile(folder);
+  return { folder, existing: !!k && !k.unsupported && !k.unreadable, problem: k?.unsupported ? 'unsupported' : k?.unreadable ? 'unreadable' : null };
+}
+async function startSyncIn({ folder, passphrase }) {
+  if (!folder || !fs.existsSync(folder)) return { error: 'That folder is no longer there.' };
+  if (String(passphrase || '').length < 8) return { error: 'Use a passphrase of at least 8 characters.' };
+  const existing = Sync.readKeyFile(folder);
+  let key;
+  try {
+    if (existing && !existing.unsupported && !existing.unreadable) {
+      key = await Sync.joinSync(folder, passphrase);
+      if (!key) return { error: 'That passphrase doesn’t match the one used on your other devices.' };
+    } else if (existing) {
+      return { error: 'The sync data in this folder can’t be read by this version of the browser.' };
+    } else key = await Sync.createSync(folder, passphrase);
+  } catch (err) { return { error: `Couldn’t set up sync: ${err.message}` }; }
+  syncState.folder = folder;
+  storeKey(key);
+  syncState.written = '';
+  saveSyncState();
+  startSync();
+  await syncNow();
+  return { ok: true };
+}
+function setSyncKinds(kinds) {
+  for (const k of ['bookmarks', 'history', 'settings']) if (typeof kinds[k] === 'boolean') syncState.kinds[k] = kinds[k];
+  syncState.written = '';
+  saveSyncState();
+  syncSoon(500);
+  return syncPageState();
+}
+function turnOffSync() {
+  // Take this device out of the folder; the data stays on this device and the others.
+  try { if (syncState.folder) fs.rmSync(path.join(Sync.syncDir(syncState.folder), `${syncState.deviceId}.sync`), { force: true }); } catch { /* folder gone */ }
+  Object.assign(syncState, { folder: null, key: null, written: '' });
+  saveSyncState();
+  clearInterval(syncRun.timer);
+  Object.assign(syncRun, { timer: null, error: null, devices: [], unreadable: 0, last: 0 });
+  pushSettingsPage();
+  return syncPageState();
+}
+
+function startSync() {
+  clearInterval(syncRun.timer);
+  if (!syncState.folder) return;
+  syncRun.timer = setInterval(syncNow, 60000);
+  setTimeout(syncNow, 1500);
+}
+// After a change here, sync shortly (several quick changes go out together).
+function syncSoon(ms = 4000) {
+  if (!syncState.folder) return;
+  clearTimeout(syncRun.soon);
+  syncRun.soon = setTimeout(syncNow, ms);
+}
+
+const bookmarkKey = (list) => JSON.stringify(list.map((b) => [b.url, b.title]));
+const historyKey = (list) => JSON.stringify(list.map((h) => [h.url, h.title, h.visits, h.last]));
+async function syncNow() {
+  if (!syncState.folder || syncRun.busy) return;
+  syncRun.busy = true;
+  pushSettingsPage();
+  try {
+    const key = loadKey();
+    if (!key) throw new Error('This device’s sync key is missing. Turn sync off and on again.');
+    if (!fs.existsSync(Sync.syncDir(syncState.folder))) throw new Error('Can’t find the sync folder. Is the cloud drive connected?');
+    const { snapshots, unreadable } = Sync.readDevices(syncState.folder, key, syncState.deviceId);
+    const kinds = syncState.kinds;
+    const local = { bookmarks, bookmarkDeletions: syncState.bookmarkDeletions, history, historyClears: syncState.historyClears, settings };
+    const merged = Sync.merge(local, snapshots, kinds);
+
+    if (kinds.bookmarks && bookmarkKey(merged.bookmarks) !== bookmarkKey(bookmarks)) { bookmarks = merged.bookmarks; bookmarksChanged(); }
+    if (kinds.history && historyKey(merged.history) !== historyKey(history)) { history = merged.history; saveHistorySoon(); }
+    if (kinds.settings && JSON.stringify(merged.settings) !== JSON.stringify(settings)) { settings = merged.settings; saveSettings(); pushSettingsPage(); }
+    syncState.bookmarkDeletions = merged.bookmarkDeletions ?? syncState.bookmarkDeletions;
+    syncState.historyClears = merged.historyClears ?? syncState.historyClears;
+
+    // Write our file only when what's in it would change (or once a day, to show we're here).
+    const snap = Sync.snapshotFor(thisDevice(), merged, kinds);
+    const content = JSON.stringify({ ...snap, updated: 0 });
+    const hash = require('crypto').createHash('sha256').update(content).digest('hex');
+    const ownFile = path.join(Sync.syncDir(syncState.folder), `${syncState.deviceId}.sync`);
+    const stale = !fs.existsSync(ownFile) || Date.now() - fs.statSync(ownFile).mtimeMs > 864e5;
+    if (hash !== syncState.written || stale) { Sync.writeDevice(syncState.folder, key, snap); syncState.written = hash; }
+    saveSyncState();
+
+    Object.assign(syncRun, {
+      last: Date.now(), error: null, unreadable,
+      devices: snapshots.map((x) => ({ name: String(x.device.name || 'Device'), platform: String(x.device.platform || ''), updated: Number(x.updated) || 0 }))
+        .sort((a, b) => b.updated - a.updated),
+    });
+  } catch (err) {
+    syncRun.error = err.message;
+  } finally {
+    syncRun.busy = false;
+    pushSettingsPage();
+  }
 }
 
 // ---- Site permissions: ask the user instead of silently allowing ------------
@@ -1285,6 +1577,8 @@ function setupPermissions() {
 
 // ---- App lifecycle ------------------------------------------------------------
 app.whenReady().then(() => {
+  loadSettings();
+  loadSyncState();
   loadBookmarks();
   loadHistory();
   setupPermissions();
@@ -1293,6 +1587,7 @@ app.whenReady().then(() => {
   setupExtensions().catch((err) => console.error('Extensions failed to start:', err));
   buildMenu();
   createWindow();
+  startSync();
   app.on('activate', () => { if (!win) createWindow(); });
 });
 

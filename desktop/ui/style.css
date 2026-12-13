@@ -249,6 +249,9 @@ body[data-mode="center"] #panel.show { translate: 0 0; }
 
 /* ---- Library: bookmarks, downloads, extensions ---- */
 #library { flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
+.libhead { display: flex; align-items: center; gap: 6px; flex: none; }
+.libhead #libtabs { flex: 1; }
+#libsettings { width: 34px; height: 34px; }
 #libtabs {
   display: grid; grid-template-columns: repeat(3, 1fr); padding: 3px; gap: 2px; flex: none;
   background: var(--hover); border-radius: 12px;

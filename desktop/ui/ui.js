@@ -102,6 +102,7 @@ $('winclose').onclick = () => send('winClose');
 $('winmin').onclick = () => send('winMinimize');
 $('winmax').onclick = () => send('winMaximize');
 $('dl').onclick = () => toggleLibrary('downloads');
+$('libsettings').onclick = () => { closePanel('library', { now: true }); send('openSettings'); };
 $('more').onclick = () => toggleLibrary();
 
 // ---- Panels (one at a time) rise above the capsule ----

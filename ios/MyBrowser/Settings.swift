@@ -1,0 +1,295 @@
+import SwiftUI
+import WebKit
+
+// The Settings sheet: search engine, home page, clearing browsing data, sync and About.
+// The same settings as the desktop browser's Settings page, and they sync between the two.
+
+enum SearchEngine: String, CaseIterable, Identifiable {
+    case google, bing, duckduckgo, brave, ecosia
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .google: "Google"
+        case .bing: "Bing"
+        case .duckduckgo: "DuckDuckGo"
+        case .brave: "Brave Search"
+        case .ecosia: "Ecosia"
+        }
+    }
+    var searchURL: String {
+        switch self {
+        case .google: "https://www.google.com/search?q="
+        case .bing: "https://www.bing.com/search?q="
+        case .duckduckgo: "https://duckduckgo.com/?q="
+        case .brave: "https://search.brave.com/search?q="
+        case .ecosia: "https://www.ecosia.org/search?q="
+        }
+    }
+}
+
+/// A setting's value and when it last changed (milliseconds since 1970, as on desktop),
+/// so sync can tell which change is the newest.
+struct SyncedSetting: Codable, Equatable {
+    var value: String
+    var modified: Double
+}
+
+extension Date {
+    /// Milliseconds since 1970: how times are written in sync files (JavaScript's Date.now()).
+    var ms: Double { (timeIntervalSince1970 * 1000).rounded() }
+    init(ms: Double) { self.init(timeIntervalSince1970: ms / 1000) }
+}
+
+/// The settings, kept in UserDefaults.
+@MainActor
+final class SettingsStore: ObservableObject {
+    static let shared = SettingsStore()
+
+    @Published private(set) var values: [String: SyncedSetting] = [:]
+    /// Called after you change a setting here (not when sync changes one), so sync can send it.
+    var onChange: (() -> Void)?
+    private let defaultsKey = "settings"
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: defaultsKey),
+           let saved = try? JSONDecoder().decode([String: SyncedSetting].self, from: data) {
+            values = saved
+        }
+    }
+
+    var searchEngine: SearchEngine {
+        values["searchEngine"].flatMap { SearchEngine(rawValue: $0.value) } ?? BrowserSettings.defaultSearchEngine
+    }
+    /// "newtab" for the start page, or a web address.
+    var homePage: String {
+        if let v = values["homePage"]?.value, Self.isValid("homePage", v) { return v }
+        return BrowserSettings.defaultHomePage
+    }
+    var homeURL: URL? { homePage == "newtab" ? nil : URL(string: homePage) }
+
+    static func isValid(_ name: String, _ value: String) -> Bool {
+        switch name {
+        case "searchEngine": return SearchEngine(rawValue: value) != nil
+        case "homePage":
+            return value == "newtab" || value.range(of: #"^https?://\S+$"#, options: [.regularExpression, .caseInsensitive]) != nil
+        default: return false
+        }
+    }
+
+    @discardableResult
+    func set(_ name: String, _ value: String) -> Bool {
+        guard Self.isValid(name, value) else { return false }
+        values[name] = SyncedSetting(value: value, modified: Date().ms)
+        save()
+        onChange?()
+        return true
+    }
+
+    /// Sync's merged result replaces what's here.
+    func replaceAll(_ merged: [String: SyncedSetting]) {
+        guard merged != values else { return }
+        values = merged
+        save()
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(values) { UserDefaults.standard.set(data, forKey: defaultsKey) }
+    }
+}
+
+// MARK: - The sheet
+
+enum SettingsPage: Hashable { case clearData, sync }
+
+struct SettingsView: View {
+    @ObservedObject var model: BrowserModel
+    @ObservedObject var sync: SyncEngine
+    var startAt: SettingsPage?
+    @ObservedObject private var settings = SettingsStore.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var path: [SettingsPage] = []
+    @State private var customHome = false
+    @State private var homeText = ""
+    @State private var homeError = false
+    @FocusState private var homeFocused: Bool
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            Form {
+                Section("General") {
+                    Picker("Search engine", selection: Binding(
+                        get: { settings.searchEngine },
+                        set: { settings.set("searchEngine", $0.rawValue) }
+                    )) {
+                        ForEach(SearchEngine.allCases) { Text($0.name).tag($0) }
+                    }
+                    Picker("Home page", selection: Binding(
+                        get: { customHome },
+                        set: { custom in
+                            customHome = custom
+                            if custom { homeFocused = true } else { homeError = false; settings.set("homePage", "newtab") }
+                        }
+                    )) {
+                        Text("Start page").tag(false)
+                        Text("A specific page").tag(true)
+                    }
+                    if customHome {
+                        TextField("https://example.com", text: $homeText)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .focused($homeFocused)
+                            .onSubmit(saveHome)
+                        if homeError {
+                            Text("Enter a full web address, starting with https://").font(.footnote).foregroundStyle(.red)
+                        }
+                    }
+                }
+
+                Section("Privacy") {
+                    NavigationLink("Clear Browsing Data", value: SettingsPage.clearData)
+                }
+
+                Section {
+                    NavigationLink(value: SettingsPage.sync) {
+                        LabeledContent("Sync", value: sync.isOn ? (sync.error == nil ? "On" : "Not working") : "Off")
+                    }
+                } header: {
+                    Text("Sync")
+                } footer: {
+                    Text("Keep bookmarks, history and settings the same on your iPhone, iPad and computers.")
+                }
+
+                Section("About") {
+                    LabeledContent(BrowserSettings.appName, value: "Version \(Self.appVersion)")
+                }
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+            .navigationDestination(for: SettingsPage.self) { page in
+                switch page {
+                case .clearData: ClearDataView(model: model, sync: sync)
+                case .sync: SyncView(sync: sync)
+                }
+            }
+        }
+        .onAppear {
+            customHome = settings.homePage != "newtab"
+            homeText = customHome ? settings.homePage : ""
+            if let startAt { path = [startAt] }
+        }
+        .onChange(of: homeFocused) { _, focused in if !focused && customHome && !homeText.isEmpty { saveHome() } }
+    }
+
+    private func saveHome() {
+        var v = homeText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !v.isEmpty, v.range(of: #"^[a-zA-Z]+://"#, options: .regularExpression) == nil { v = "https://" + v }
+        homeError = !settings.set("homePage", v)
+        if !homeError { homeText = v }
+    }
+
+    static var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+    }
+}
+
+// MARK: - Clear browsing data
+
+enum ClearRange: String, CaseIterable, Identifiable {
+    case hour, day, week, month, all
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .hour: "Last hour"
+        case .day: "Last 24 hours"
+        case .week: "Last 7 days"
+        case .month: "Last 4 weeks"
+        case .all: "All time"
+        }
+    }
+    /// The earliest time that gets cleared.
+    func start(before now: Date) -> Date {
+        switch self {
+        case .hour: now.addingTimeInterval(-3600)
+        case .day: now.addingTimeInterval(-86_400)
+        case .week: now.addingTimeInterval(-7 * 86_400)
+        case .month: now.addingTimeInterval(-28 * 86_400)
+        case .all: Date(timeIntervalSince1970: 0)
+        }
+    }
+}
+
+struct ClearDataView: View {
+    @ObservedObject var model: BrowserModel
+    @ObservedObject var sync: SyncEngine
+    @State private var range: ClearRange = .hour
+    @State private var history = true
+    @State private var cookies = true
+    @State private var cache = true
+    @State private var downloads = false
+    @State private var confirming = false
+    @State private var working = false
+    @State private var done = false
+
+    private var anything: Bool { history || cookies || cache || downloads }
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Time range", selection: $range) {
+                    ForEach(ClearRange.allCases) { Text($0.name).tag($0) }
+                }
+            }
+            Section {
+                toggle($history, "Browsing history", "Pages suggested as you type. Bookmarks are kept.")
+                toggle($cookies, "Cookies and site data", "Signs you out of most sites.")
+                toggle($cache, "Cached images and files", "Frees up space. Some sites may load more slowly the next time.")
+                toggle($downloads, "Downloads list", "Only the list. Downloaded files stay in the Files app.")
+            } footer: {
+                if history && sync.isOn && sync.stored.kinds.history {
+                    Text("History is also cleared on your other synced devices.")
+                }
+            }
+            Section {
+                Button(role: .destructive) { confirming = true } label: {
+                    HStack {
+                        Text("Clear Data")
+                        Spacer()
+                        if working { ProgressView() } else if done { Image(systemName: "checkmark").foregroundStyle(.secondary) }
+                    }
+                }
+                .disabled(!anything || working)
+            } footer: {
+                if done { Text("Cleared.") }
+            }
+        }
+        .navigationTitle("Clear Browsing Data")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: [history, cookies, cache, downloads]) { _, _ in done = false }
+        .onChange(of: range) { _, _ in done = false }
+        .confirmationDialog("Clear browsing data from \(range == .all ? "all time" : range.name.lowercased())?",
+                            isPresented: $confirming, titleVisibility: .visible) {
+            Button("Clear Data", role: .destructive) {
+                working = true
+                Task {
+                    await model.clearBrowsingData(range: range, history: history, cookies: cookies, cache: cache, downloads: downloads)
+                    working = false
+                    done = true
+                }
+            }
+        }
+    }
+
+    private func toggle(_ isOn: Binding<Bool>, _ title: String, _ detail: String) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+}

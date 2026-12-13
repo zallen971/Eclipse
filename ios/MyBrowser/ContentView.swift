@@ -13,10 +13,21 @@ import QuickLook
 
 struct ContentView: View {
     @StateObject private var model = BrowserModel()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        if let tab = model.active {
-            BrowserScreen(model: model, tab: tab, downloads: model.downloads)
+        Group {
+            if let tab = model.active {
+                BrowserScreen(model: model, tab: tab, downloads: model.downloads)
+            }
+        }
+        // Sync when you come back to the app, and before it goes to the background.
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: model.sync.appBecameActive()
+            case .background: model.sync.appWentToBackground()
+            default: break
+            }
         }
     }
 }
@@ -25,6 +36,11 @@ enum DockMode { case rest, bottom, center, hidden }
 enum DockPanel: Equatable { case spread, library }
 enum DockField: Hashable { case address, bookmarkSearch }
 enum LibraryTab: Hashable { case bookmarks, downloads }
+/// The Settings sheet, opened at its start or straight at one page.
+struct SettingsSheet: Identifiable {
+    let id = UUID()
+    let startAt: SettingsPage?
+}
 
 /// Sizes, matched to the desktop dock.
 enum DockMetrics {
@@ -47,7 +63,7 @@ struct BrowserScreen: View {
     @State private var libraryTab: LibraryTab = .bookmarks
     @State private var keyboardOverlap: CGFloat = 0
     @State private var previewURL: URL?
-    @State private var confirmClearHistory = false
+    @State private var settingsPage: SettingsSheet?
     @State private var ringVisible = false
     @Environment(\.colorScheme) private var colorScheme
 
@@ -134,10 +150,8 @@ struct BrowserScreen: View {
         }
         .sensoryFeedback(.selection, trigger: model.activeID)
         .quickLookPreview($previewURL)
-        .confirmationDialog("Clear your browsing history?", isPresented: $confirmClearHistory, titleVisibility: .visible) {
-            Button("Clear History", role: .destructive) { model.clearHistory() }
-        } message: {
-            Text("This removes every page from the suggestions shown as you type. Bookmarks are kept.")
+        .sheet(item: $settingsPage) { sheet in
+            SettingsView(model: model, sync: model.sync, startAt: sheet.startAt)
         }
     }
 
@@ -344,7 +358,8 @@ struct BrowserScreen: View {
         Button("New Tab", systemImage: "plus.square.on.square") { model.newTab() }
         Button("Close Tab", systemImage: "xmark.square", role: .destructive) { model.close(tab) }
         Divider()
-        Button("Clear History…", systemImage: "clock.arrow.circlepath") { confirmClearHistory = true }
+        Button("Clear Browsing Data…", systemImage: "clock.arrow.circlepath") { settingsPage = SettingsSheet(startAt: .clearData) }
+        Button("Settings", systemImage: "gearshape") { settingsPage = SettingsSheet(startAt: nil) }
     }
 
     private func submitAddress() {
@@ -389,7 +404,8 @@ struct BrowserScreen: View {
                 return AnyView(TabSpread(model: model, maxHeight: maxHeight) { panel = nil })
             case .library:
                 return AnyView(LibraryPanel(model: model, downloads: downloads, selection: $libraryTab,
-                                            focus: $focus, previewURL: $previewURL, maxHeight: maxHeight) { panel = nil })
+                                            focus: $focus, previewURL: $previewURL, maxHeight: maxHeight,
+                                            onSettings: { panel = nil; settingsPage = SettingsSheet(startAt: nil) }) { panel = nil })
             case nil:
                 return nil
             }

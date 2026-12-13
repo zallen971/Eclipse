@@ -1,0 +1,190 @@
+// The Settings page. It talks to main.js through window.settingsApi (settings-preload.js),
+// which exists only on this page.
+const $ = (id) => document.getElementById(id);
+const api = window.settingsApi;
+let state = null;
+let setup = null; // while setting up sync: { folder, existing, busy, error }
+
+function timeAgo(t) {
+  if (!t) return 'never';
+  const s = Math.max(0, (Date.now() - t) / 1000);
+  if (s < 45) return 'just now';
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} minute${m === 1 ? '' : 's'} ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h} hour${h === 1 ? '' : 's'} ago`;
+  const d = Math.round(h / 24);
+  return `${d} day${d === 1 ? '' : 's'} ago`;
+}
+
+function render() {
+  if (!state) return;
+  // General
+  const engine = $('engine');
+  if (engine.options.length !== state.engines.length) {
+    engine.replaceChildren(...state.engines.map((e) => new Option(e.name, e.id)));
+  }
+  engine.value = state.searchEngine;
+  const custom = state.homePage !== 'newtab';
+  if (document.activeElement !== $('homeurl') && !$('home-url').matches(':focus')) {
+    $('home-newtab').checked = !custom;
+    $('home-url').checked = custom;
+    $('homeurl').value = custom ? state.homePage : $('homeurl').value;
+  }
+  renderPrivacyNotes();
+  renderSync();
+  $('about-name').textContent = state.about.name;
+  $('about-detail').textContent = `Version ${state.about.version} · Chromium ${state.about.chromium} · Electron ${state.about.electron}`;
+}
+
+// ---- General ----
+$('engine').onchange = () => api.call('set', { name: 'searchEngine', value: $('engine').value });
+$('home-newtab').onchange = () => { $('homeerr').hidden = true; api.call('set', { name: 'homePage', value: 'newtab' }); };
+$('home-url').onchange = () => $('homeurl').focus();
+async function saveHome() {
+  let v = $('homeurl').value.trim();
+  if (v && !/^[a-z]+:\/\//i.test(v)) v = `https://${v}`;
+  const ok = v && await api.call('set', { name: 'homePage', value: v });
+  $('homeerr').hidden = !!ok;
+  if (ok) { $('home-url').checked = true; $('homeurl').value = v; }
+}
+$('homesave').onclick = saveHome;
+$('homeurl').onkeydown = (e) => { if (e.key === 'Enter') saveHome(); };
+$('homeurl').onfocus = () => { $('home-url').checked = true; };
+
+// ---- Privacy ----
+const checks = ['history', 'cookies', 'cache', 'downloads', 'permissions'];
+function renderPrivacyNotes() {
+  const partial = $('range').value !== 'all' && ($('c-cookies').checked || $('c-cache').checked);
+  $('allnote').hidden = !partial;
+  $('syncnote').hidden = !($('c-history').checked && state?.sync.on && state.sync.kinds.history);
+  $('clear').disabled = !checks.some((c) => $(`c-${c}`).checked);
+}
+$('range').onchange = renderPrivacyNotes;
+for (const c of checks) $(`c-${c}`).onchange = () => { $('clearstatus').textContent = ''; renderPrivacyNotes(); };
+$('clear').onclick = async () => {
+  const opts = { range: $('range').value };
+  for (const c of checks) opts[c] = $(`c-${c}`).checked;
+  $('clear').disabled = true;
+  $('clearstatus').className = 'status';
+  $('clearstatus').textContent = 'Clearing…';
+  const r = await api.call('clear', opts).catch(() => null);
+  $('clearstatus').className = r?.ok ? 'status ok' : 'status error';
+  $('clearstatus').textContent = r?.ok ? 'Cleared.' : 'Something went wrong. Please try again.';
+  renderPrivacyNotes();
+};
+
+// ---- Sync ----
+function renderSync() {
+  const s = state.sync;
+  $('sync-off').hidden = s.on || !!setup;
+  $('sync-setup').hidden = s.on || !setup;
+  $('sync-on').hidden = !s.on;
+  if (!s.on && setup) {
+    $('setup-folder').textContent = setup.folder;
+    $('setup-join-text').hidden = !setup.existing;
+    $('setup-new-text').hidden = setup.existing;
+    $('pass2').hidden = setup.existing;
+    $('pass1').autocomplete = setup.existing ? 'current-password' : 'new-password';
+    $('setup-go').textContent = setup.existing ? 'Join' : 'Start syncing';
+    $('setup-error').hidden = !setup.error;
+    $('setup-error').textContent = setup.error || '';
+    for (const id of ['setup-go', 'setup-change', 'setup-cancel', 'pass1', 'pass2']) $(id).disabled = !!setup.busy;
+    $('setup-status').textContent = setup.busy ? 'Setting up… this takes a moment.' : '';
+  }
+  if (s.on) {
+    setup = null;
+    $('sync-folder').textContent = s.folder;
+    $('sync-status').textContent = s.busy ? 'Syncing…' : s.error ? 'Sync isn’t working' : `Synced ${timeAgo(s.last)}`;
+    $('sync-status').className = s.error && !s.busy ? 'error' : '';
+    $('sync-detail').textContent = s.error || 'Checks for changes every minute, and whenever you come back to the browser.';
+    $('syncnow').disabled = s.busy;
+    for (const k of ['bookmarks', 'history', 'settings']) $(`k-${k}`).checked = !!s.kinds[k];
+    const row = (name, detail, when) => {
+      const r = document.createElement('div');
+      r.className = 'row device';
+      const b = document.createElement('b');
+      b.textContent = name;
+      const d = document.createElement('small');
+      d.className = 'hint';
+      d.style.margin = '0';
+      d.textContent = detail;
+      const w = document.createElement('span');
+      w.className = 'when';
+      w.textContent = when;
+      r.append(b, d, w);
+      return r;
+    };
+    $('devices').replaceChildren(
+      row(s.device.name, `${s.device.platform} · this device`, ''),
+      ...s.devices.map((d) => row(d.name, d.platform, `updated ${timeAgo(d.updated)}`)),
+    );
+    if (!s.devices.length) {
+      const r = row('No other devices yet', 'Set up sync with the same folder and passphrase on your other devices.', '');
+      r.querySelector('b').style.fontWeight = '400';
+      $('devices').append(r);
+    }
+    $('unreadable').hidden = !s.unreadable;
+    $('unreadable').textContent = s.unreadable
+      ? `Couldn’t read the data from ${s.unreadable} device${s.unreadable === 1 ? '' : 's'}. ${s.unreadable === 1 ? 'It' : 'They'} may still be saving, or use a different passphrase.`
+      : '';
+  }
+}
+
+async function chooseFolder() {
+  const r = await api.call('syncChoose');
+  if (!r) return;
+  if (r.problem) {
+    setup = { folder: r.folder, existing: true, error: r.problem === 'unsupported'
+      ? 'This folder has sync data from a newer version of the browser. Update the browser, or choose another folder.'
+      : 'The sync data in this folder can’t be read. It may still be downloading. Try again in a moment.' };
+  } else setup = { folder: r.folder, existing: r.existing, error: null };
+  $('pass1').value = '';
+  $('pass2').value = '';
+  renderSync();
+  $('pass1').focus();
+}
+$('setup').onclick = chooseFolder;
+$('setup-change').onclick = chooseFolder;
+$('setup-cancel').onclick = () => { setup = null; renderSync(); };
+async function startSync() {
+  if (!setup || setup.busy) return;
+  const p = $('pass1').value;
+  if (p.length < 8) { setup.error = 'Use a passphrase of at least 8 characters.'; renderSync(); return; }
+  if (!setup.existing && p !== $('pass2').value) { setup.error = 'The two passphrases don’t match.'; renderSync(); return; }
+  setup.busy = true;
+  setup.error = null;
+  renderSync();
+  const r = await api.call('syncStart', { folder: setup.folder, passphrase: p }).catch((e) => ({ error: e.message }));
+  if (r?.ok) { $('pass1').value = ''; $('pass2').value = ''; setup = null; state = await api.call('get'); render(); return; }
+  setup.busy = false;
+  setup.error = r?.error || 'Couldn’t set up sync.';
+  renderSync();
+}
+$('setup-go').onclick = startSync;
+$('pass1').onkeydown = $('pass2').onkeydown = (e) => { if (e.key === 'Enter') startSync(); };
+$('syncnow').onclick = () => api.call('syncNow');
+$('showfolder').onclick = () => api.call('openFolder');
+for (const k of ['bookmarks', 'history', 'settings']) {
+  $(`k-${k}`).onchange = () => api.call('syncKinds', { [k]: $(`k-${k}`).checked });
+}
+$('syncoff').onclick = () => { $('offconfirm').hidden = false; $('syncoff').hidden = true; $('offno').focus(); };
+$('offno').onclick = () => { $('offconfirm').hidden = true; $('syncoff').hidden = false; };
+$('offyes').onclick = async () => { $('offconfirm').hidden = true; $('syncoff').hidden = false; await api.call('syncOff'); };
+
+// ---- Sections (main.js calls showSection when it opens Settings at one) ----
+window.showSection = (id) => {
+  const sec = document.getElementById(id);
+  if (!sec || sec.tagName !== 'SECTION') return;
+  sec.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  sec.classList.add('flash');
+  setTimeout(() => sec.classList.remove('flash'), 1200);
+};
+
+api.onState((s) => { state = s; render(); });
+api.call('get').then((s) => {
+  state = s;
+  render();
+  if (location.hash) showSection(location.hash.slice(1));
+});
+setInterval(() => { if (state?.sync.on) renderSync(); }, 30000); // keep "x minutes ago" current
