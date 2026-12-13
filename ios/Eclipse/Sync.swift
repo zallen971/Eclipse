@@ -429,6 +429,12 @@ final class SyncEngine: ObservableObject {
         syncSoon()
     }
 
+    func bookmarksImported(_ urls: Set<String>) {
+        stored.bookmarkDeletions.removeAll { urls.contains($0.url) }
+        save()
+        syncSoon()
+    }
+
     func bookmarkRemoved(_ url: String) {
         stored.bookmarkDeletions.removeAll { $0.url == url }
         stored.bookmarkDeletions.append(SyncDeletion(url: url, deleted: Date().ms))

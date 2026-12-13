@@ -291,7 +291,7 @@ struct LibraryPanel: View {
 
     @ViewBuilder private var bookmarksTab: some View {
         if model.bookmarks.isEmpty {
-            EmptyPanelState(title: "No bookmarks yet", text: "Tap the star in the dock to save the page you’re on.")
+            EmptyPanelState(title: "No bookmarks yet", text: "Tap the star in the dock to save the page you’re on, or import bookmarks in Settings.")
         } else {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(DockColors.muted)

@@ -64,6 +64,14 @@ the app menu on Mac (Cmd+,), or type `browser://settings`. iOS: Settings in the 
   On desktop the time range applies to history and the downloads list; Electron can only clear cookies, site data
   and the cache completely. On iOS the time range applies to everything. Extensions' own data is never cleared.
 
+**Importing bookmarks.** Desktop: Settings › Bookmarks, Bookmarks › Import Bookmarks…, or *Import bookmarks…* at
+the bottom of the library's Bookmarks tab. Pick another browser on this computer (Chrome, Edge, Brave, Vivaldi,
+Opera, Chromium or Firefox, each profile listed separately) or a bookmarks file. iOS: Settings › Import
+Bookmarks…, with a bookmarks file. A bookmarks file is the `.html` file any browser exports; for Safari, use
+File › Export › Bookmarks… on a Mac. Bookmarks you already have are skipped, and folders are flattened (bookmarks
+here are one list). The start page shows the first 24 bookmarks; the library has all of them. With sync on,
+imported bookmarks reach your other devices too.
+
 **Sync.** Bookmarks, history (the latest 2,000 pages) and settings, between any of your computers, iPhones and
 iPads, through a folder that iCloud Drive, OneDrive, Dropbox or Google Drive already keeps the same on your
 devices. There is no server: each device writes its own file into `Eclipse Sync` in that folder and reads the
@@ -170,6 +178,7 @@ desktop/
   main.js          window, tabs, bookmarks, menus/shortcuts, permission prompts
   preload.js       the small, safe bridge between the UI and main.js
   sync.js          sync through a cloud folder: encryption, file format, merging
+  import.js        importing bookmarks from other browsers and bookmarks files
   settings-preload.js / signin-preload.js   page scripts for the Settings page and Google sign-in
   ui/index.html    the floating dock (address, tabs, buttons)
   ui/ui.js         renders the browser state, sends clicks to main.js
@@ -186,6 +195,7 @@ ios/
   Eclipse/Pages.swift         start page and error page
   Eclipse/Downloads.swift     downloads
   Eclipse/Settings.swift      Settings, Clear Browsing Data
+  Eclipse/BookmarkImport.swift  reading a bookmarks file
   Eclipse/Sync.swift          sync through a cloud folder (same format as desktop/sync.js)
   Eclipse/Assets.xcassets     app icon, accent color
 .github/workflows/build-desktop.yml   builds desktop installers on Windows, Mac and Linux

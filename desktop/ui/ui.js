@@ -103,6 +103,7 @@ $('winmin').onclick = () => send('winMinimize');
 $('winmax').onclick = () => send('winMaximize');
 $('dl').onclick = () => toggleLibrary('downloads');
 $('libsettings').onclick = () => { closePanel('library', { now: true }); send('openSettings'); };
+$('bmimport').onclick = () => { closePanel('library', { now: true }); send('openSettings', 'bookmarks'); };
 $('more').onclick = () => toggleLibrary();
 
 // ---- Panels (one at a time) rise above the capsule ----
@@ -483,7 +484,7 @@ function renderBookmarks() {
   const box = $('bmlist');
   const q = bmSearch.value.trim().toLowerCase();
   if (!bookmarks.length) {
-    box.replaceChildren(emptyState('No bookmarks yet', 'Click the star in the dock to save the page you’re on.'));
+    box.replaceChildren(emptyState('No bookmarks yet', 'Click the star in the dock to save the page you’re on, or import your bookmarks from another browser.'));
     return;
   }
   const words = q.split(/\s+/).filter(Boolean);

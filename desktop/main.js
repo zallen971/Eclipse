@@ -1163,7 +1163,7 @@ ipcMain.on('ui', (event, action, arg) => {
     case 'extMenu': showExtensionMenu(String(arg)); break;
     case 'extGet': newTab(WEB_STORE_URL); break;
     case 'extLoadUnpacked': loadUnpackedExtension(); break;
-    case 'openSettings': openSettings(); break;
+    case 'openSettings': openSettings(/^[a-z]+$/.test(String(arg)) ? String(arg) : ''); break;
     case 'winMaximize': if (win) { if (win.isMaximized()) win.unmaximize(); else win.maximize(); } break;
   }
 });
@@ -1295,6 +1295,8 @@ function buildMenu() {
       submenu: [
         { label: 'Bookmark This Page', accelerator: 'CmdOrCtrl+D', click: toggleBookmark },
         { id: 'show-bookmarks', label: 'Show Bookmarks', accelerator: 'CmdOrCtrl+Shift+O', click: () => openLibrary('bookmarks') },
+        { type: 'separator' },
+        { id: 'import-bookmarks', label: 'Import Bookmarks…', click: () => openSettings('bookmarks') },
       ],
     },
     {
@@ -1375,9 +1377,70 @@ ipcMain.handle('settings', async (event, action, arg) => {
     case 'syncKinds': return setSyncKinds(arg || {});
     case 'syncOff': return turnOffSync();
     case 'openFolder': if (syncState.folder) shell.openPath(syncState.folder); return true;
+    case 'importFind': return findImportSources();
+    case 'importFrom': return importFromBrowser(String(arg));
+    case 'importFile': return importFromFile();
   }
   return null;
 });
+
+// ---- Importing bookmarks (see import.js) ----------------------------------------------
+const BookmarkImport = require('./import');
+let importSources = [];
+function findImportSources() {
+  try {
+    importSources = BookmarkImport.findSources({ home: app.getPath('home'), appData: app.getPath('appData'), localAppData: process.env.LOCALAPPDATA });
+  } catch { importSources = []; }
+  return importSources.map(({ id, name, count }) => ({ id, name, count }));
+}
+function importFromBrowser(id) {
+  const source = importSources.find((s) => s.id === id);
+  if (!source) return { error: 'That browser is no longer available. Reopen Settings and try again.' };
+  let list;
+  try { list = BookmarkImport.readSource(source); } catch { list = null; }
+  if (!list) return { error: `Couldn’t read the bookmarks from ${source.name}.` };
+  return { ...addImportedBookmarks(list), from: source.name };
+}
+async function importFromFile() {
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    title: 'Import bookmarks',
+    buttonLabel: 'Import',
+    filters: [{ name: 'Bookmarks file', extensions: ['html', 'htm'] }],
+    properties: ['openFile'],
+  });
+  if (canceled || !filePaths[0]) return null;
+  let list;
+  try {
+    if (fs.statSync(filePaths[0]).size > 64 * 1024 * 1024) return { error: 'That file is too large to be a bookmarks file.' };
+    list = BookmarkImport.parseBookmarksHtml(fs.readFileSync(filePaths[0], 'utf8'));
+  } catch { return { error: 'Couldn’t read that file.' }; }
+  if (!list.length) return { error: 'No bookmarks were found in that file. Choose a bookmarks file exported from a browser (.html).' };
+  return { ...addImportedBookmarks(list), from: path.basename(filePaths[0]) };
+}
+// Adds what isn't already bookmarked, in the order given. Returns how many were added and skipped.
+function addImportedBookmarks(list) {
+  const have = new Set(bookmarks.map((b) => b.url));
+  const now = Date.now();
+  const urls = new Set();
+  let added = 0;
+  for (const item of list) {
+    const url = String(item.url).slice(0, 8192);
+    if (urls.has(url)) continue;
+    urls.add(url);
+    if (have.has(url)) continue;
+    const title = String(item.title || '').trim().slice(0, 1000) || url;
+    bookmarks.push({ title, url, added: item.added > 0 && item.added <= now ? item.added : now, modified: now });
+    added++;
+  }
+  if (added) {
+    // An import brings back anything removed earlier, on your other devices too.
+    syncState.bookmarkDeletions = syncState.bookmarkDeletions.filter((d) => !urls.has(d.url));
+    saveSyncState();
+    bookmarksChanged();
+    syncSoon();
+  }
+  return { added, skipped: urls.size - added };
+}
 
 // ---- Clear browsing data ------------------------------------------------------------
 const CLEAR_RANGES = { hour: 36e5, day: 864e5, week: 7 * 864e5, month: 28 * 864e5, all: Infinity };

@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import UniformTypeIdentifiers
 
 // The Settings sheet: search engine, home page, clearing browsing data, sync and About.
 // The same settings as the desktop browser's Settings page, and they sync between the two.
@@ -113,6 +114,8 @@ struct SettingsView: View {
     @State private var homeText = ""
     @State private var homeError = false
     @FocusState private var homeFocused: Bool
+    @State private var importing = false
+    @State private var importResult: ImportResult?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -148,6 +151,19 @@ struct SettingsView: View {
                     }
                 }
 
+                Section {
+                    Button("Import Bookmarks…") { importing = true }
+                        // Here rather than on the whole page, so it doesn't stop Sync's folder picker from opening.
+                        .fileImporter(isPresented: $importing, allowedContentTypes: [.html]) { result in
+                            guard case .success(let url) = result else { return }
+                            importResult = importBookmarks(from: url)
+                        }
+                } header: {
+                    Text("Bookmarks")
+                } footer: {
+                    Text("Choose a bookmarks file exported from another browser (.html). Bookmarks you already have are skipped, and folders aren’t kept. Bookmarks you import into \(BrowserSettings.appName) on a computer also arrive here through sync.")
+                }
+
                 Section("Privacy") {
                     NavigationLink("Clear Browsing Data", value: SettingsPage.clearData)
                 }
@@ -178,6 +194,11 @@ struct SettingsView: View {
                 }
             }
         }
+        .alert(importResult?.title ?? "", isPresented: Binding(get: { importResult != nil }, set: { if !$0 { importResult = nil } })) {
+            Button("OK") { importResult = nil }
+        } message: {
+            Text(importResult?.message ?? "")
+        }
         .onAppear {
             customHome = settings.homePage != "newtab"
             homeText = customHome ? settings.homePage : ""
@@ -196,6 +217,37 @@ struct SettingsView: View {
     static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
     }
+
+    private func importBookmarks(from url: URL) -> ImportResult {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        var data: Data?
+        var coordError: NSError?
+        // Coordinated, so a file in iCloud Drive is downloaded first.
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { readURL in
+            if let size = (try? readURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > 64 * 1024 * 1024 { return }
+            data = try? Data(contentsOf: readURL)
+        }
+        guard let data, let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1252) else {
+            return ImportResult(title: "Couldn’t Read the File", message: "Make sure it’s a bookmarks file exported from a browser.")
+        }
+        let items = BookmarkImport.parse(html)
+        guard !items.isEmpty else {
+            return ImportResult(title: "No Bookmarks Found", message: "Choose a bookmarks file exported from a browser (.html).")
+        }
+        let (added, skipped) = model.importBookmarks(items)
+        let n = { (k: Int) in "\(k.formatted()) bookmark\(k == 1 ? "" : "s")" }
+        if added == 0 {
+            return ImportResult(title: "Nothing New", message: "You already have all \(n(skipped)) in that file.")
+        }
+        let rest = skipped > 0 ? " \(n(skipped)) you already had \(skipped == 1 ? "was" : "were") skipped." : ""
+        return ImportResult(title: "Bookmarks Imported", message: "Imported \(n(added)).\(rest)")
+    }
+}
+
+struct ImportResult {
+    let title: String
+    let message: String
 }
 
 // MARK: - Clear browsing data

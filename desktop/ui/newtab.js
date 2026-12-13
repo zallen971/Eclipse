@@ -2,7 +2,8 @@
 // and whenever bookmarks change.
 window.showFavorites = (list) => {
   const nav = document.getElementById('favorites');
-  const items = (Array.isArray(list) ? list : []).filter((b) => /^https?:\/\//.test(b?.url));
+  // The first 24 bookmarks; the rest are in the library (an import can bring hundreds).
+  const items = (Array.isArray(list) ? list : []).filter((b) => /^https?:\/\//.test(b?.url)).slice(0, 24);
   document.getElementById('empty').hidden = items.length > 0;
 
   nav.replaceChildren(...items.map((b) => {

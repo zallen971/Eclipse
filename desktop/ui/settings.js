@@ -172,6 +172,39 @@ $('syncoff').onclick = () => { $('offconfirm').hidden = false; $('syncoff').hidd
 $('offno').onclick = () => { $('offconfirm').hidden = true; $('syncoff').hidden = false; };
 $('offyes').onclick = async () => { $('offconfirm').hidden = true; $('syncoff').hidden = false; await api.call('syncOff'); };
 
+// ---- Bookmarks: import ----
+async function findImportSources() {
+  const sources = await api.call('importFind') || [];
+  const sel = $('import-source');
+  if (sources.length) {
+    sel.replaceChildren(...sources.map((s) => new Option(`${s.name} (${s.count.toLocaleString()} bookmark${s.count === 1 ? '' : 's'})`, s.id)));
+  } else sel.replaceChildren();
+  sel.hidden = $('import-go').hidden = !sources.length;
+  sel.disabled = $('import-go').disabled = !sources.length;
+  $('import-none').hidden = !!sources.length;
+}
+function showImportResult(r) {
+  if (!r) return; // the file dialog was cancelled
+  $('import-error').hidden = !r.error;
+  $('import-error').textContent = r.error || '';
+  $('import-status').hidden = !!r.error;
+  if (r.error) return;
+  const n = (k) => `${k.toLocaleString()} bookmark${k === 1 ? '' : 's'}`;
+  $('import-status').className = r.added ? 'status ok' : 'status';
+  $('import-status').textContent = r.added
+    ? `Imported ${n(r.added)} from ${r.from}.${r.skipped ? ` ${n(r.skipped)} you already had ${r.skipped === 1 ? 'was' : 'were'} skipped.` : ''}`
+    : `You already have all ${n(r.skipped)} from ${r.from}.`;
+}
+async function runImport(action, arg) {
+  const buttons = [$('import-go'), $('import-file')];
+  const was = buttons.map((b) => b.disabled);
+  buttons.forEach((b) => { b.disabled = true; });
+  try { showImportResult(await api.call(action, arg)); } finally { buttons.forEach((b, i) => { b.disabled = was[i]; }); }
+}
+$('import-go').onclick = () => runImport('importFrom', $('import-source').value);
+$('import-file').onclick = () => runImport('importFile');
+findImportSources();
+
 // ---- Sections (main.js calls showSection when it opens Settings at one) ----
 window.showSection = (id) => {
   const sec = document.getElementById(id);

@@ -35,7 +35,8 @@ struct StartPage: View {
                         .frame(maxWidth: 260)
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 80), spacing: 8)], spacing: 24) {
-                        ForEach(model.bookmarks) { bookmark in
+                        // The first 24; the rest are in the library (an import can bring hundreds).
+                        ForEach(Array(model.bookmarks.prefix(24))) { bookmark in
                             Button { model.open(bookmark.url) } label: {
                                 FavoriteTile(bookmark: bookmark)
                             }

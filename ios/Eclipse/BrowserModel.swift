@@ -200,6 +200,29 @@ final class BrowserModel: ObservableObject {
         sync.bookmarkRemoved(bookmark.url.absoluteString) // so sync removes it on your other devices too
     }
 
+    /// Adds imported bookmarks that aren't already here, in order. Returns how many were added and skipped.
+    func importBookmarks(_ items: [BookmarkImport.Item]) -> (added: Int, skipped: Int) {
+        var have = Set(bookmarks.map(\.url.absoluteString))
+        var seen = Set<String>()
+        var next = bookmarks
+        let now = Date().ms
+        for item in items {
+            let key = item.url.absoluteString
+            guard seen.insert(key).inserted else { continue }
+            guard have.insert(key).inserted else { continue }
+            let title = item.title.isEmpty ? (item.url.host ?? key) : String(item.title.prefix(1000))
+            var added = now
+            if let a = item.added, a > 0, a <= now { added = a }
+            next.append(Bookmark(title: title, url: item.url, added: added, modified: now))
+        }
+        let added = next.count - bookmarks.count
+        if added > 0 {
+            bookmarks = next
+            sync.bookmarksImported(seen) // an import brings back anything removed earlier, on your other devices too
+        }
+        return (added, seen.count - added)
+    }
+
     /// Sync's merged bookmarks replace these (only if something changed).
     func applySynced(bookmarks merged: [SyncBookmark]) {
         let next = merged.compactMap { b in
