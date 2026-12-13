@@ -28,6 +28,20 @@ enum SearchEngine: String, CaseIterable, Identifiable {
     }
 }
 
+/// What the start page shows under the search field.
+enum StartShows: String, CaseIterable, Identifiable {
+    case bookmarks, folder, mostVisited, none
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .bookmarks: "Bookmarks"
+        case .folder: "A bookmark folder"
+        case .mostVisited: "Most visited sites"
+        case .none: "Nothing"
+        }
+    }
+}
+
 /// A setting's value and when it last changed (milliseconds since 1970, as on desktop),
 /// so sync can tell which change is the newest.
 struct SyncedSetting: Codable, Equatable {
@@ -67,12 +81,30 @@ final class SettingsStore: ObservableObject {
         return BrowserSettings.defaultHomePage
     }
     var homeURL: URL? { homePage == "newtab" ? nil : URL(string: homePage) }
+    var startShows: StartShows {
+        values["startShows"].flatMap { StartShows(rawValue: $0.value) } ?? .bookmarks
+    }
+    /// The folder the start page shows, when startShows is .folder.
+    var startFolder: [String]? { values["startFolder"].flatMap { Self.decodeFolder($0.value) } }
+
+    /// Settings are text, so a folder path is stored as JSON, e.g. ["Work","Projects"], as on desktop.
+    static func encodeFolder(_ f: [String]) -> String {
+        let enc = JSONEncoder()
+        enc.outputFormatting = .withoutEscapingSlashes
+        return (try? enc.encode(f)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    }
+    static func decodeFolder(_ s: String) -> [String]? {
+        guard let f = try? JSONDecoder().decode([String].self, from: Data(s.utf8)), !f.isEmpty, !f.contains(where: \.isEmpty) else { return nil }
+        return f
+    }
 
     static func isValid(_ name: String, _ value: String) -> Bool {
         switch name {
         case "searchEngine": return SearchEngine(rawValue: value) != nil
         case "homePage":
             return value == "newtab" || value.range(of: #"^https?://\S+$"#, options: [.regularExpression, .caseInsensitive]) != nil
+        case "startShows": return StartShows(rawValue: value) != nil
+        case "startFolder": return value.isEmpty || decodeFolder(value) != nil
         default: return false
         }
     }
@@ -147,6 +179,38 @@ struct SettingsView: View {
                             .onSubmit(saveHome)
                         if homeError {
                             Text("Enter a full web address, starting with https://").font(.footnote).foregroundStyle(.red)
+                        }
+                    }
+                    Picker("Start page shows", selection: Binding(
+                        get: { settings.startShows },
+                        set: { shows in
+                            // Choosing "a folder" for the first time picks the first one.
+                            if shows == .folder, settings.startFolder == nil, let first = model.allFolders.first {
+                                settings.set("startFolder", SettingsStore.encodeFolder(first))
+                            }
+                            settings.set("startShows", shows.rawValue)
+                        }
+                    )) {
+                        ForEach(StartShows.allCases) { Text($0.name).tag($0) }
+                    }
+                    if settings.startShows == .folder {
+                        let folders = model.allFolders
+                        if folders.isEmpty {
+                            Text("You have no bookmark folders yet. Make one by moving a bookmark into a new folder in the library.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            Picker("Folder", selection: Binding(
+                                get: { settings.startFolder ?? [] },
+                                set: { settings.set("startFolder", SettingsStore.encodeFolder($0)) }
+                            )) {
+                                // The chosen folder is gone (or none chosen yet): say so in the list.
+                                if let cur = settings.startFolder, !folders.contains(cur) {
+                                    Text("\(cur.joined(separator: " › ")) (empty)").tag(cur)
+                                } else if settings.startFolder == nil {
+                                    Text("Choose a folder").tag([String]())
+                                }
+                                ForEach(folders, id: \.self) { Text($0.joined(separator: " › ")).tag($0) }
+                            }
                         }
                     }
                 }

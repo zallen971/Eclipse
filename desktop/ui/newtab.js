@@ -1,10 +1,12 @@
-// Renders favorites. main.js calls showFavorites(list) after the page loads
-// and whenever bookmarks change.
-window.showFavorites = (list) => {
+// Renders the sites under the search field: what you chose in Settings (bookmarks, a folder,
+// most visited, or nothing). main.js calls showFavorites(list, emptyText) after the page loads
+// and whenever they change; emptyText is what to say when there are none (null: say nothing).
+window.showFavorites = (list, emptyText) => {
   const nav = document.getElementById('favorites');
-  // The first 24 bookmarks; the rest are in the library (an import can bring hundreds).
+  // At most 24; the rest are in the library (an import can bring hundreds).
   const items = (Array.isArray(list) ? list : []).filter((b) => /^https?:\/\//.test(b?.url)).slice(0, 24);
-  document.getElementById('empty').hidden = items.length > 0;
+  if (typeof emptyText === 'string') document.getElementById('emptytext').textContent = emptyText;
+  document.getElementById('empty').hidden = items.length > 0 || emptyText === null;
 
   nav.replaceChildren(...items.map((b) => {
     const url = new URL(b.url);

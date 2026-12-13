@@ -31,6 +31,7 @@ function render() {
     $('home-url').checked = custom;
     $('homeurl').value = custom ? state.homePage : $('homeurl').value;
   }
+  renderStartPage();
   renderPrivacyNotes();
   renderSync();
   $('about-name').textContent = state.about.name;
@@ -51,6 +52,32 @@ async function saveHome() {
 $('homesave').onclick = saveHome;
 $('homeurl').onkeydown = (e) => { if (e.key === 'Enter') saveHome(); };
 $('homeurl').onfocus = () => { $('home-url').checked = true; };
+
+// Start page: what shows under the search field. "Bookmarks" means the top-level ones.
+const folderKey = (f) => JSON.stringify(f);
+function renderStartPage() {
+  $('startshows').value = state.startShows;
+  const folder = state.startShows === 'folder';
+  $('startfolderrow').hidden = !folder;
+  if (!folder) return;
+  const sel = $('startfolder');
+  const opts = state.folders.map((f) => new Option(f.join(' › '), folderKey(f)));
+  const cur = state.startFolder ? folderKey(state.startFolder) : '';
+  // The chosen folder is gone (or none chosen yet): say so in the list.
+  if (!state.folders.some((f) => folderKey(f) === cur)) opts.unshift(new Option(state.startFolder ? `${state.startFolder.join(' › ')} (empty)` : 'Choose a folder', cur));
+  sel.replaceChildren(...opts);
+  sel.value = cur;
+  sel.disabled = !state.folders.length;
+  $('startfolder-note').textContent = state.folders.length ? 'Its bookmarks show on the start page.'
+    : 'You have no bookmark folders yet. Make one by moving a bookmark into a new folder in the library.';
+}
+$('startshows').onchange = async () => {
+  const v = $('startshows').value;
+  // Choosing "a folder" for the first time picks the first one.
+  if (v === 'folder' && !state.startFolder && state.folders.length) await api.call('set', { name: 'startFolder', value: folderKey(state.folders[0]) });
+  api.call('set', { name: 'startShows', value: v });
+};
+$('startfolder').onchange = () => { if ($('startfolder').value) api.call('set', { name: 'startFolder', value: $('startfolder').value }); };
 
 // ---- Privacy ----
 const checks = ['history', 'cookies', 'cache', 'downloads', 'permissions'];

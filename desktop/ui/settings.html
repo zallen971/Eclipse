@@ -87,6 +87,19 @@
         </div>
         <div class="error" id="homeerr" hidden>Enter a full web address, starting with https://</div>
       </div>
+      <div class="row">
+        <div class="label"><b id="start-label">Start page shows</b><small>The sites under the search field on a new tab.</small></div>
+        <select id="startshows" aria-labelledby="start-label">
+          <option value="bookmarks">Bookmarks</option>
+          <option value="folder">A bookmark folder</option>
+          <option value="mostVisited">Most visited sites</option>
+          <option value="none">Nothing</option>
+        </select>
+      </div>
+      <div class="row" id="startfolderrow" hidden>
+        <div class="label"><b id="startfolder-label">Folder</b><small id="startfolder-note">Its bookmarks show on the start page.</small></div>
+        <select id="startfolder" aria-labelledby="startfolder-label"></select>
+      </div>
     </div>
   </section>
 

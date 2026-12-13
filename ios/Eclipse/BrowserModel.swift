@@ -275,6 +275,10 @@ final class BrowserModel: ObservableObject {
             next[i].modified = now
         }
         bookmarks = next
+        // The start page shows this folder (or one inside it)? Follow the new name.
+        if let start = SettingsStore.shared.startFolder, start.count >= path.count, Array(start.prefix(path.count)) == path {
+            SettingsStore.shared.set("startFolder", SettingsStore.encodeFolder(Array(path.dropLast()) + [name] + Array(start.dropFirst(path.count))))
+        }
         sync.syncSoon()
     }
 

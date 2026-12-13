@@ -63,6 +63,8 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
 **Settings & Privacy.** Desktop: Settings in the library menu (the slider button), File › Settings (Ctrl+,) or
 the app menu on Mac (Cmd+,), or type `browser://settings`. iOS: Settings in the dock's menu or the library.
 - Search engine (Google, Bing, DuckDuckGo, Brave Search, Ecosia) and home page (start page or a web address)
+- What the start page shows under the search field: your top-level bookmarks (the default), one bookmark
+  folder, your most visited sites (one per site), or nothing
 - Clear browsing data from the last hour, day, week, 4 weeks or all time: history, cookies and site data,
   cached files, the downloads list, and (desktop) site permission answers. Desktop shortcut: Ctrl/Cmd+Shift+Delete.
   On desktop the time range applies to history and the downloads list; Electron can only clear cookies, site data
@@ -74,8 +76,8 @@ Opera, Chromium or Firefox, each profile listed separately) or a bookmarks file.
 Bookmarks…, with a bookmarks file. A bookmarks file is the `.html` file any browser exports; for Safari, use
 File › Export › Bookmarks… on a Mac. Folders come along; what was on the other browser's bookmarks bar goes to
 the top level. Bookmarks you already have are skipped, except that one sitting at the top level here is put in
-the folder it's in there. The start page shows the first 24 top-level bookmarks; folders and the rest are in the
-library. With sync on, imported bookmarks and folders reach your other devices too.
+the folder it's in there. The start page shows the first 24 top-level bookmarks (unless you chose something else for
+it in Settings); folders and the rest are in the library. With sync on, imported bookmarks and folders reach your other devices too.
 
 **Sync.** Bookmarks, history (the latest 2,000 pages) and settings, between any of your computers, iPhones and
 iPads, through a folder that iCloud Drive, OneDrive, Dropbox or Google Drive already keeps the same on your

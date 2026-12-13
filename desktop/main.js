@@ -1046,9 +1046,8 @@ function bookmarksChanged() {
   saveBookmarks();
   pushState();
   pushBookmarks();
-  for (const t of tabs) {
-    if (t.view.webContents.getURL() === NEWTAB_URL) showFavorites(t.view.webContents);
-  }
+  refreshStartPages();
+  pushSettingsPage(); // its list of folders for the start page
 }
 
 // The library menu lists bookmarks, with the site icon remembered from history.
@@ -1097,6 +1096,11 @@ function renameFolder(path, name) {
   const now = Date.now();
   for (const b of bookmarks) {
     if (inFolder(b, path)) setFolder(b, [...path.slice(0, -1), name, ...folderOf(b).slice(path.length)], now);
+  }
+  // The start page shows this folder (or one inside it)? Follow the new name.
+  const start = parseFolder(getSetting('startFolder'));
+  if (start && path.every((n, i) => start[i] === n)) {
+    setSetting('startFolder', JSON.stringify([...path.slice(0, -1), name, ...start.slice(path.length)]));
   }
   bookmarksChanged();
   syncSoon();
@@ -1179,12 +1183,43 @@ function openUrl(url, { inNewTab = false } = {}) {
   tab.view.webContents.focus();
 }
 
-// The new-tab page shows bookmarks as favorites. It has no access to Node or IPC,
-// so main hands it the list (as plain JSON data) after it loads.
+// The new-tab page shows what you chose in Settings (startShows): the top-level bookmarks (what
+// was on another browser's bookmarks bar, if imported), one bookmark folder, your most visited
+// sites, or nothing. It has no access to Node or IPC, so main hands it the list (as plain JSON
+// data) after it loads, with what to say if the list is empty.
+function startPageContent() {
+  const pick = ({ title, url }) => ({ title, url });
+  switch (getSetting('startShows')) {
+    case 'none': return { items: [], empty: null };
+    case 'mostVisited': {
+      // One per site, the page you visit most there; the most visited sites first.
+      const best = new Map();
+      for (const h of history) {
+        let host;
+        try { host = new URL(h.url).host; } catch { continue; }
+        const cur = best.get(host);
+        if (!cur || h.visits > cur.visits) best.set(host, h);
+      }
+      const items = [...best.values()].sort((a, b) => b.visits - a.visits || b.last - a.last).slice(0, 12).map(pick);
+      return { items, empty: 'The sites you visit most will appear here.' };
+    }
+    case 'folder': {
+      const path = parseFolder(getSetting('startFolder')) || [];
+      const items = path.length ? bookmarks.filter((b) => samePath(folderOf(b), path)).map(pick) : [];
+      return { items, empty: path.length ? `The folder “${path.join(' › ')}” is empty. Choose another in Settings.` : 'Choose a bookmark folder for this page in Settings.' };
+    }
+    default:
+      return { items: bookmarks.filter((b) => !b.folder?.length).map(pick), empty: 'Bookmark a page with the star in the dock and it will appear here.' };
+  }
+}
+function refreshStartPages() {
+  for (const t of tabs) {
+    if (t.view.webContents.getURL() === NEWTAB_URL) showFavorites(t.view.webContents);
+  }
+}
 function showFavorites(wc) {
-  // Favorites are the top-level bookmarks (what was on another browser's bookmarks bar, if imported).
-  const top = bookmarks.filter((b) => !b.folder?.length).map(({ title, url }) => ({ title, url }));
-  wc.executeJavaScript(`window.showFavorites && window.showFavorites(${JSON.stringify(top)})`).catch(() => {});
+  const { items, empty } = startPageContent();
+  wc.executeJavaScript(`window.showFavorites && window.showFavorites(${JSON.stringify(items)}, ${JSON.stringify(empty)})`).catch(() => {});
 }
 
 function zoom(delta) {
@@ -1297,7 +1332,7 @@ function showTabMenu(id) {
 // ---- Right-click menu inside web pages --------------------------------------
 function showPageContextMenu(wc, p) {
   const items = [];
-  if (p.linkURL && wc.getURL() === NEWTAB_URL && bookmarks.some((b) => b.url === p.linkURL)) {
+  if (p.linkURL && wc.getURL() === NEWTAB_URL && ['bookmarks', 'folder'].includes(getSetting('startShows')) && bookmarks.some((b) => b.url === p.linkURL)) {
     items.push({ label: 'Remove from Favorites', click: () => removeBookmark(p.linkURL) }, { type: 'separator' });
   }
   if (p.linkURL) {
@@ -1423,10 +1458,14 @@ function buildMenu() {
 // ---- Settings (settings.json; the Settings page is ui/settings.html) ---------------
 // Each setting is stored with when it last changed, so sync can tell which change is newest.
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
-const SETTING_DEFAULTS = { searchEngine: SEARCH_ENGINE, homePage: HOME_PAGE };
+const SETTING_DEFAULTS = { searchEngine: SEARCH_ENGINE, homePage: HOME_PAGE, startShows: 'bookmarks', startFolder: '' };
+// startFolder is a folder path as JSON, e.g. '["Work","Projects"]' (settings are stored as text).
+const parseFolder = (v) => { try { const f = JSON.parse(v); return Array.isArray(f) && f.length && f.every((n) => typeof n === 'string' && n) ? f : null; } catch { return null; } };
 const SETTING_VALID = {
   searchEngine: (v) => Object.hasOwn(SEARCH_ENGINES, v),
   homePage: (v) => v === 'newtab' || /^https?:\/\/\S+$/i.test(v),
+  startShows: (v) => ['bookmarks', 'folder', 'mostVisited', 'none'].includes(v),
+  startFolder: (v) => v === '' || !!parseFolder(v),
 };
 let settings = {}; // name -> { value, modified }
 function loadSettings() {
@@ -1446,6 +1485,7 @@ function setSetting(name, value) {
   saveSettings();
   syncSoon();
   pushSettingsPage();
+  if (name.startsWith('start')) refreshStartPages();
   return true;
 }
 const searchUrl = () => SEARCH_ENGINES[getSetting('searchEngine')].url;
@@ -1464,6 +1504,9 @@ function settingsPageState() {
   return {
     searchEngine: getSetting('searchEngine'),
     homePage: getSetting('homePage'),
+    startShows: getSetting('startShows'),
+    startFolder: parseFolder(getSetting('startFolder')),
+    folders: allFolders(),
     engines: Object.entries(SEARCH_ENGINES).map(([id, e]) => ({ id, name: e.name })),
     sync: syncPageState(),
     about: { name: APP_NAME, version: app.getVersion(), chromium: process.versions.chrome, electron: process.versions.electron },
@@ -1724,7 +1767,7 @@ async function syncNow() {
 
     if (kinds.bookmarks && bookmarkKey(merged.bookmarks) !== bookmarkKey(bookmarks)) { bookmarks = merged.bookmarks; bookmarksChanged(); }
     if (kinds.history && historyKey(merged.history) !== historyKey(history)) { history = merged.history; saveHistorySoon(); }
-    if (kinds.settings && JSON.stringify(merged.settings) !== JSON.stringify(settings)) { settings = merged.settings; saveSettings(); pushSettingsPage(); }
+    if (kinds.settings && JSON.stringify(merged.settings) !== JSON.stringify(settings)) { settings = merged.settings; saveSettings(); pushSettingsPage(); refreshStartPages(); }
     syncState.bookmarkDeletions = merged.bookmarkDeletions ?? syncState.bookmarkDeletions;
     syncState.historyClears = merged.historyClears ?? syncState.historyClears;
 

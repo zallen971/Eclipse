@@ -21,23 +21,55 @@ struct WebViewContainer: UIViewRepresentable {
 
 struct StartPage: View {
     @ObservedObject var model: BrowserModel
+    @ObservedObject private var settings = SettingsStore.shared
     /// Where the favorites begin: just below the capsule in the middle of the screen.
     let topInset: CGFloat
 
+    /// What you chose in Settings: the top-level bookmarks, one folder, your most visited sites
+    /// (one per site), or nothing. At most 24; the rest are in the library.
+    private var content: (items: [Bookmark], empty: String?) {
+        switch settings.startShows {
+        case .none:
+            return ([], nil)
+        case .mostVisited:
+            var best: [String: HistoryEntry] = [:]
+            for h in model.history {
+                guard let host = h.url.host else { continue }
+                if let cur = best[host], cur.visits >= h.visits { continue }
+                best[host] = h
+            }
+            let items = best.values
+                .sorted { $0.visits != $1.visits ? $0.visits > $1.visits : $0.last > $1.last }
+                .prefix(12)
+                .map { Bookmark(title: $0.title, url: $0.url) }
+            return (Array(items), "The sites you visit most will appear here.")
+        case .folder:
+            guard let f = settings.startFolder else { return ([], "Choose a bookmark folder for this page in Settings.") }
+            return (model.bookmarks.filter { $0.path == f }, "The folder “\(f.joined(separator: " › "))” is empty. Choose another in Settings.")
+        case .bookmarks:
+            return (model.topLevelBookmarks, model.bookmarks.isEmpty
+                    ? "Bookmark a page with the star in the dock and it will appear here."
+                    : "Your bookmarks are in folders, in the library. Bookmark a page with the star and it will appear here.")
+        }
+    }
+
     var body: some View {
+        let shown = content
+        let items = shown.items
+        let areBookmarks = settings.startShows == .bookmarks || settings.startShows == .folder
         ScrollView {
             Group {
-                if model.topLevelBookmarks.isEmpty {
-                    Text(model.bookmarks.isEmpty ? "Bookmark a page with the star in the dock and it will appear here."
-                         : "Your bookmarks are in folders, in the library. Bookmark a page with the star and it will appear here.")
-                        .font(.callout)
-                        .foregroundStyle(DockColors.muted)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 260)
+                if items.isEmpty {
+                    if let empty = shown.empty {
+                        Text(empty)
+                            .font(.callout)
+                            .foregroundStyle(DockColors.muted)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 260)
+                    }
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 80), spacing: 8)], spacing: 24) {
-                        // The first 24 top-level bookmarks; the rest, and folders, are in the library.
-                        ForEach(Array(model.topLevelBookmarks.prefix(24))) { bookmark in
+                        ForEach(Array(items.prefix(24))) { bookmark in
                             Button { model.open(bookmark.url) } label: {
                                 FavoriteTile(bookmark: bookmark)
                             }
@@ -46,8 +78,10 @@ struct StartPage: View {
                                 Button("Open in New Tab", systemImage: "plus.square.on.square") {
                                     model.open(bookmark.url, inNewTab: true)
                                 }
-                                Button("Remove from Favorites", systemImage: "star.slash", role: .destructive) {
-                                    model.removeBookmark(bookmark)
+                                if areBookmarks {
+                                    Button("Remove from Favorites", systemImage: "star.slash", role: .destructive) {
+                                        model.removeBookmark(bookmark)
+                                    }
                                 }
                             }
                         }
