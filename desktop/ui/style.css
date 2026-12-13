@@ -1,0 +1,253 @@
+/* The floating dock. This page is a transparent view that floats over the web page;
+   only #capsule is drawn. Sizes here are matched by DOCK in main.js. The capsule sits
+   22px above the view's bottom edge, so its shadow must not reach further than that. */
+:root {
+  --cap: #ffffff;                 /* capsule */
+  --ink: #16181d;
+  --muted: #8a8f98;
+  --hover: #f0f1f3;
+  --ctl: #dcdee2;                 /* window-control dots */
+  --rest: rgb(22 24 29 / .55);    /* the resting line: dark with a light rim, */
+  --rest-rim: rgb(255 255 255 / .75); /* so it reads on light and dark pages */
+  --shadow: 0 0 0 .5px rgb(16 18 24 / .14), 0 2px 4px rgb(16 18 24 / .06), 0 6px 20px -6px rgb(16 18 24 / .32);
+  --site: var(--ink);             /* the current site's brand color, set by ui.js */
+  --ease: cubic-bezier(.2, .85, .25, 1);
+  font: 13.5px/1 system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --cap: #25272c; --ink: #ecedef; --muted: #8e939c; --hover: #2f3237; --ctl: #3b3e44;
+    --rest: rgb(236 237 239 / .6); --rest-rim: rgb(0 0 0 / .45);
+    --shadow: 0 0 0 .5px rgb(255 255 255 / .1), 0 2px 4px rgb(0 0 0 / .25), 0 6px 20px -6px rgb(0 0 0 / .6);
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100vh; overflow: hidden; background: transparent; user-select: none; }
+button { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+
+/* ---- Capsule ---- */
+#capsule {
+  --w: min(560px, calc(100vw - 48px));
+  position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%);
+  width: var(--w); height: 46px; border-radius: 999px; overflow: hidden;
+  display: flex; align-items: center; gap: 2px; padding: 0 8px 0 16px;
+  background: var(--cap); box-shadow: var(--shadow);
+  transition: width .34s var(--ease), height .34s var(--ease), bottom .34s var(--ease),
+              padding .34s var(--ease), background-color .2s, box-shadow .2s;
+  -webkit-app-region: drag; /* drag the window by the capsule */
+}
+#capsule button, #capsule form, #dots { -webkit-app-region: no-drag; }
+#capsule.editing { --w: min(680px, calc(100vw - 48px)); }
+body[data-mode="center"] #capsule { --w: min(640px, calc(100vw - 48px)); height: 54px; font-size: 15px; }
+
+/* Contents fade in once the capsule has grown, and out at once when it shrinks. */
+#capsule > * { transition: opacity .2s .12s; }
+
+/* At rest: a short line, like a handle. It shimmers while a page loads. */
+body[data-mode="rest"] #capsule {
+  width: 108px; height: 5px; bottom: 12px; padding: 0;
+  background: var(--rest); box-shadow: 0 0 0 1px var(--rest-rim);
+}
+body[data-mode="rest"] #capsule > * { opacity: 0; pointer-events: none; transition: opacity .08s; }
+body[data-mode="rest"].loading #capsule {
+  background: linear-gradient(90deg, var(--rest) 20%, var(--site) 50%, var(--rest) 80%) 0 0 / 300% 100%;
+  animation: shimmer 1.3s linear infinite;
+}
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+
+/* ---- Icon buttons ---- */
+button.icon {
+  width: 30px; height: 30px; border: 0; border-radius: 999px; padding: 0; flex: none;
+  display: grid; place-items: center; background: none;
+}
+button.icon:hover:not(:disabled) { background: var(--hover); }
+button.icon:disabled { opacity: .3; }
+button:focus-visible { outline: 2px solid var(--site); outline-offset: 1px; }
+button.icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor;
+  stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---- Window controls: three quiet dots; their symbols show on hover ---- */
+#winctl { display: flex; gap: 7px; margin-right: 10px; flex: none; }
+#winctl button {
+  width: 12px; height: 12px; border-radius: 50%; border: 0; padding: 0; background: var(--ctl);
+  display: grid; place-items: center; -webkit-app-region: no-drag;
+}
+#winctl svg { width: 10px; height: 10px; fill: none; stroke: var(--ink); stroke-width: 1.4;
+  stroke-linecap: round; opacity: 0; transition: opacity .12s; }
+#winctl:hover svg, #winctl button:focus-visible svg { opacity: .75; }
+#winctl button:hover { background: var(--muted); }
+#winctl button:hover svg { stroke: var(--cap); opacity: 1; }
+
+#nav { display: flex; flex: none; }
+
+/* ---- Address: just the site when idle, the full address while editing ---- */
+#addressform { flex: 1; min-width: 0; height: 100%; position: relative; }
+#address {
+  width: 100%; height: 100%; border: 0; outline: 0; background: none; padding: 0 10px;
+  font: inherit; color: var(--ink); user-select: text; caret-color: var(--site);
+}
+#address::placeholder { color: var(--muted); }
+#capsule:not(.editing) #address { color: transparent; caret-color: transparent; }
+#capsule:not(.editing) #address::placeholder { color: transparent; }
+#capsule.editing #display { display: none; }
+#display {
+  position: absolute; inset: 0; pointer-events: none; padding: 0 6px;
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  white-space: nowrap; overflow: hidden; font-weight: 550; letter-spacing: -.01em;
+}
+#display.empty, #display.preview { color: var(--muted); font-weight: 450; }
+#lock { width: 12px; height: 12px; flex: none; fill: none; stroke: var(--muted); stroke-width: 1.5; display: none; }
+#display.secure:not(.preview) #lock { display: block; }
+#host { overflow: hidden; text-overflow: ellipsis; }
+
+/* Reload and bookmark appear when you hover the capsule (or when they have news). */
+#actions { display: flex; flex: none; }
+#actions button { width: 28px; height: 28px; opacity: 0; transition: opacity .15s; }
+#capsule:hover #actions button, #star.on, #reload.loading { opacity: 1; }
+#star.on svg { fill: var(--site); stroke: var(--site); }
+#reload .stop, #reload.loading .reload { display: none; }
+#reload.loading .stop { display: block; }
+
+/* ---- Tabs as dots; the current one is a pill in the site's color ---- */
+#dots {
+  display: flex; align-items: center; gap: 3px; flex: none; max-width: 168px;
+  overflow-x: auto; scrollbar-width: none; margin: 0 2px 0 6px; padding: 0 2px;
+}
+#dots::-webkit-scrollbar { display: none; }
+.dot {
+  width: 16px; height: 24px; border: 0; padding: 0; background: none; flex: none;
+  display: grid; place-items: center; border-radius: 6px;
+}
+.dot::before {
+  content: ""; width: 7px; height: 7px; border-radius: 999px; background: var(--muted); opacity: .45;
+  transition: width .25s var(--ease), opacity .15s, background-color .2s;
+}
+.dot:hover::before { opacity: .9; }
+.dot.loading::before { animation: pulse 1s ease-in-out infinite alternate; }
+@keyframes pulse { to { opacity: .15; } }
+.dot.active { width: 26px; }
+.dot.active::before { width: 18px; background: var(--site); opacity: 1; }
+
+/* ---- Editing and new tab ---- */
+#capsule.editing #nav, body[data-mode="center"] #nav,
+#capsule.editing #winctl, #capsule.editing #actions { display: none; }
+body[data-mode="center"] #capsule.editing #winctl { display: flex; }
+#capsule.editing { padding-left: 10px; }
+
+/* ---- Find on page: the capsule becomes a find bar ---- */
+#findbar { display: none; flex: 1; min-width: 0; height: 100%; align-items: center; gap: 2px; }
+body.finding #capsule { --w: min(460px, calc(100vw - 48px)); padding-left: 16px; }
+body.finding #capsule > :not(#findbar) { display: none; }
+body.finding #findbar { display: flex; }
+#findbar .glass { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-linecap: round; }
+#findinput { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: none; padding: 0 10px;
+  font: inherit; color: var(--ink); caret-color: var(--site); user-select: text; }
+#findinput::placeholder { color: var(--muted); }
+#findcount { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; padding: 0 6px; }
+#findcount.none { color: #c2410c; }
+@media (prefers-color-scheme: dark) { #findcount.none { color: #fb923c; } }
+
+/* ---- Downloads button: a ring that fills as files download ---- */
+#dl { width: 30px; height: 30px; }
+#dl svg { width: 22px; height: 22px; }
+#dl .track { stroke: var(--hover); stroke-width: 2; fill: none; }
+#dl .progress { stroke: var(--site); stroke-width: 2; fill: none; stroke-linecap: round;
+  stroke-dasharray: 100; stroke-dashoffset: 100; transform: rotate(-90deg); transform-origin: 50% 50%;
+  transition: stroke-dashoffset .3s; }
+#dl .arrow { stroke: currentColor; stroke-width: 1.6; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+#dl.idle .track { stroke: transparent; }
+#dl.idle .progress { opacity: 0; }
+#capsule.editing #dl { display: none; }
+
+/* ---- Panels: rise above the capsule ---- */
+:root { --caph: 46px; }
+body[data-mode="center"] { --caph: 54px; }
+#panel {
+  position: absolute; left: 50%; bottom: calc(22px + var(--caph) + 10px);
+  width: var(--pw, 560px); max-width: calc(100vw - 40px); max-height: var(--room, 400px);
+  display: flex; flex-direction: column;
+  transform: translateX(-50%); translate: 0 8px; opacity: 0;
+  background: var(--cap); border-radius: 20px; box-shadow: var(--shadow); padding: 6px; overflow: hidden;
+  transition: opacity .16s, translate .24s var(--ease);
+}
+#panel.show { opacity: 1; translate: 0 0; }
+/* New tab: the capsule is in the middle, so panels drop below it like a search box's list. */
+body[data-mode="center"] #capsule { bottom: auto; top: 36px; }
+body[data-mode="center"] #panel { bottom: auto; top: calc(36px + var(--caph) + 10px); translate: 0 -8px; }
+body[data-mode="center"] #panel.show { translate: 0 0; }
+#suggest, #downloads { overflow-y: auto; min-height: 0; scrollbar-width: thin; }
+#panel > div { display: none; }
+#panel[data-kind="suggest"] #suggest, #panel[data-kind="downloads"] #downloads { display: block; }
+#panel[data-kind="spread"] #spread { display: grid; }
+#panel[data-kind="spread"] { width: fit-content; }
+#panel[data-kind="suggest"] { --pw: min(680px, calc(100vw - 48px)); }
+#panel[data-kind="downloads"] { --pw: 420px; }
+
+/* Suggestions */
+.row {
+  height: 40px; display: flex; align-items: center; gap: 12px; padding: 0 12px; border-radius: 14px;
+  cursor: default; min-width: 0;
+}
+.row.sel { background: var(--hover); }
+.row .ic { width: 18px; height: 18px; flex: none; display: grid; place-items: center; }
+.row .ic img { width: 16px; height: 16px; border-radius: 4px; }
+.row .ic svg { width: 16px; height: 16px; fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.letter { width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center;
+  font-size: 9.5px; font-weight: 650; color: var(--cap); background: var(--muted); }
+.row .t { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+.row .u { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: 12.5px; }
+.row .t b, .row .u b { font-weight: 650; color: var(--ink); }
+.row .fav-star { width: 12px; height: 12px; flex: none; fill: var(--muted); }
+
+/* Tab spread: page snapshots */
+#spread { display: grid; grid-template-columns: repeat(var(--cols, 4), 160px); gap: 12px 10px; padding: 6px;
+  max-height: 430px; overflow-y: auto; scrollbar-width: thin; min-height: 0; }
+.card { position: relative; display: flex; flex-direction: column; gap: 8px; cursor: default; outline: none; }
+.card .shot {
+  width: 160px; height: 100px; border-radius: 12px; overflow: hidden; background: var(--hover);
+  display: grid; place-items: center; box-shadow: 0 0 0 .5px rgb(127 127 127 / .25);
+  transition: box-shadow .15s, transform .2s var(--ease);
+}
+.card .shot img.page { width: 100%; height: 100%; object-fit: cover; object-position: top center; }
+.card .shot .big { width: 28px; height: 28px; border-radius: 7px; }
+.card .shot .letter.big { font-size: 15px; }
+.card:hover .shot { transform: translateY(-2px); }
+.card.active .shot { box-shadow: 0 0 0 2px var(--site); }
+.card:focus-visible .shot { box-shadow: 0 0 0 2px var(--site), 0 0 0 4px var(--cap); }
+.card .label { display: flex; align-items: center; gap: 7px; padding: 0 2px; min-width: 0; }
+.card .label img, .card .label .letter { width: 14px; height: 14px; flex: none; border-radius: 3px; }
+.card .label .letter { font-size: 8.5px; }
+.card .label span.title { font-size: 12.5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
+.card.active .label span.title { color: var(--ink); font-weight: 500; }
+.card .x {
+  position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; border-radius: 50%; border: 0; padding: 0;
+  display: grid; place-items: center; background: var(--cap); box-shadow: var(--shadow); opacity: 0; transition: opacity .12s;
+}
+.card .x svg { width: 11px; height: 11px; fill: none; stroke: var(--ink); stroke-width: 1.8; stroke-linecap: round; }
+.card:hover .x { opacity: 1; }
+
+/* Downloads list */
+.dlrow { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 14px; min-width: 0; }
+.dlrow.done:hover { background: var(--hover); }
+.dlrow .file { width: 28px; height: 32px; flex: none; }
+.dlrow .file path { fill: var(--hover); stroke: var(--muted); stroke-width: 1.2; stroke-linejoin: round; }
+.dlrow .file text { fill: var(--muted); font: 600 6.5px system-ui, sans-serif; text-anchor: middle; }
+.dlrow .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.dlrow .name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+.dlrow .sub { color: var(--muted); font-size: 12px; }
+.dlrow .bar { height: 3px; border-radius: 3px; background: var(--hover); overflow: hidden; }
+.dlrow .bar i { display: block; height: 100%; background: var(--site); border-radius: 3px; transition: width .3s; }
+.dlfoot { display: flex; justify-content: flex-end; padding: 4px 6px 2px; }
+.textbtn { border: 0; background: none; color: var(--muted); font-size: 12.5px; padding: 6px 10px; border-radius: 10px; }
+.textbtn:hover { background: var(--hover); color: var(--ink); }
+
+@media (prefers-reduced-motion: reduce) {
+  #capsule, #capsule > *, .dot::before { transition: none; }
+  body[data-mode="rest"].loading #capsule { animation: none; background: var(--site); }
+  .dot.loading::before { animation: none; }
+  #panel, .card .shot, #dl .progress { transition: none; }
+}

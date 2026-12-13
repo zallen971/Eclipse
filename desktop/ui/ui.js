@@ -1,0 +1,473 @@
+// The floating dock: renders the state main.js sends and forwards clicks back to it.
+const $ = (id) => document.getElementById(id);
+const { send, on } = window.browser;
+
+const capsule = $('capsule');
+const address = $('address');
+const display = $('display');
+const host = $('host');
+const dotsEl = $('dots');
+const panelEl = $('panel');
+let lastState = null;
+let previewing = false;
+const thumbs = new Map(); // tab id -> snapshot (data URL)
+let downloads = [];
+
+// ---- Small helpers ----
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+}
+function svg(markup, cls) {
+  const wrap = document.createElement('span');
+  wrap.innerHTML = markup; // only ever our own static markup
+  const node = wrap.firstElementChild;
+  if (cls) node.classList.add(cls);
+  return node;
+}
+const ICON_SEARCH = '<svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3 3"/></svg>';
+const ICON_GLOBE = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5c1.6 1.6 2.3 3.4 2.3 5.5S9.6 11.9 8 13.5C6.4 11.9 5.7 10.1 5.7 8S6.4 4.1 8 2.5"/></svg>';
+const ICON_X = '<svg viewBox="0 0 16 16"><path d="m5 5 6 6m0-6-6 6"/></svg>';
+const ICON_FOLDER = '<svg viewBox="0 0 16 16"><path d="M2.5 4.5h4l1.5 1.5h5.5v6.5h-11z"/></svg>';
+
+function siteName(url) {
+  if (!url) return '';
+  try {
+    const u = new URL(url);
+    if (u.protocol === 'file:') return decodeURIComponent(u.pathname.split('/').pop() || u.pathname);
+    return u.hostname.replace(/^www\./, '') || url;
+  } catch { return url; }
+}
+function bareUrl(url) { return String(url).replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, ''); }
+
+// A site icon, or the site's first letter if there is none (or it fails to load).
+function siteIcon(favicon, name, cls = '') {
+  const letter = () => el('span', `letter ${cls}`.trim(), (name || '?').charAt(0).toUpperCase());
+  if (!favicon) return letter();
+  const img = el('img', cls || null);
+  img.alt = '';
+  img.src = favicon;
+  img.onerror = () => img.replaceWith(letter());
+  return img;
+}
+
+// Put <b> around the parts of `text` that match any of the typed words.
+function highlight(text, query) {
+  const frag = document.createDocumentFragment();
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const lower = text.toLowerCase();
+  const marks = new Array(text.length).fill(false);
+  for (const w of words) {
+    let i = lower.indexOf(w);
+    while (i !== -1) { marks.fill(true, i, i + w.length); i = lower.indexOf(w, i + w.length); }
+  }
+  let i = 0;
+  while (i < text.length) {
+    let j = i;
+    while (j < text.length && marks[j] === marks[i]) j++;
+    frag.append(marks[i] ? el('b', null, text.slice(i, j)) : text.slice(i, j));
+    i = j;
+  }
+  return frag;
+}
+
+// Use the site's brand color only if it stands out against the capsule; otherwise ink.
+function usableColor(color) {
+  if (!color) return null;
+  const probe = document.createElement('i');
+  probe.style.color = color;
+  document.body.append(probe);
+  const rgb = getComputedStyle(probe).color.match(/\d+(\.\d+)?/g)?.map(Number);
+  probe.remove();
+  if (!rgb || rgb.length < 3 || rgb[3] === 0) return null;
+  const lin = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const L = 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+  const capsuleL = matchMedia('(prefers-color-scheme: dark)').matches ? 0.02 : 1;
+  const contrast = (Math.max(L, capsuleL) + 0.05) / (Math.min(L, capsuleL) + 0.05);
+  return contrast >= 2.2 ? color : null;
+}
+
+// ---- Buttons ----
+$('back').onclick = () => send('back');
+$('forward').onclick = () => send('forward');
+$('newtab').onclick = () => send('newTab');
+$('star').onclick = () => send('toggleBookmark');
+$('reload').onclick = () => send(lastState?.active?.loading ? 'stop' : 'reload');
+$('winclose').onclick = () => send('winClose');
+$('winmin').onclick = () => send('winMinimize');
+$('winmax').onclick = () => send('winMaximize');
+$('dl').onclick = () => (panel === 'downloads' ? closePanel() : openPanel('downloads'));
+
+// ---- Panels (one at a time) rise above the capsule ----
+let panel = null;
+let panelCloseTimer = null;
+function openPanel(kind) {
+  clearTimeout(panelCloseTimer);
+  const changed = panel !== kind;
+  panel = kind;
+  panelEl.dataset.kind = kind;
+  if (kind === 'suggest') renderSuggest();
+  if (kind === 'spread') { renderSpread(); if (changed) send('spreadOpen'); }
+  if (kind === 'downloads') renderDownloads();
+  panelEl.hidden = false;
+  address.setAttribute('aria-expanded', String(kind === 'suggest'));
+  reportPanel();
+  requestAnimationFrame(() => requestAnimationFrame(() => panelEl.classList.add('show')));
+}
+function closePanel(kind, { now = false } = {}) {
+  if (!panel || (kind && panel !== kind)) return;
+  panel = null;
+  address.setAttribute('aria-expanded', 'false');
+  panelEl.classList.remove('show');
+  clearTimeout(panelCloseTimer);
+  const finish = () => { if (!panel) { panelEl.hidden = true; send('panel', 0); } };
+  if (now) finish(); else panelCloseTimer = setTimeout(finish, 170);
+}
+// Tell main.js how much room the panel needs (its height, the gap, and its shadow).
+function reportPanel() {
+  if (panel) send('panel', Math.ceil(panelEl.offsetHeight) + 10 + 14);
+}
+new ResizeObserver(reportPanel).observe(panelEl);
+
+// ---- Address and suggestions ----
+let suggestion = { kind: 'search', items: [], query: '' };
+let selected = 0;   // 0 = the "Search for…/Open…" row; 1… = suggestions
+let suggestSeq = 0;
+
+$('addressform').onsubmit = (e) => {
+  e.preventDefault();
+  // Only follow a suggestion that is on screen right now.
+  const pick = panel === 'suggest' && selected > 0 ? suggestion.items[selected - 1] : null;
+  const target = pick ? pick.url : address.value;
+  if (!target.trim()) return;
+  closePanel('suggest', { now: true });
+  send('navigate', target);
+  address.blur();
+};
+function resetSuggestions() {
+  suggestSeq++;
+  suggestion = { kind: 'search', items: [], query: '' };
+  selected = 0;
+}
+address.addEventListener('focus', () => {
+  resetSuggestions();
+  capsule.classList.add('editing');
+  address.value = lastState?.active?.url || '';
+  address.select();
+  send('editing', true);
+});
+address.addEventListener('blur', () => {
+  capsule.classList.remove('editing');
+  address.value = lastState?.active?.url || '';
+  closePanel('suggest');
+  send('editing', false);
+});
+address.addEventListener('input', async () => {
+  const query = address.value;
+  if (!query.trim()) { resetSuggestions(); closePanel('suggest'); return; }
+  const seq = ++suggestSeq;
+  const result = await window.browser.suggest(query);
+  if (seq !== suggestSeq || document.activeElement !== address) return; // a newer keystroke won
+  suggestion = { ...result, query };
+  // If the best match starts with what you typed (e.g. "git" → github.com), pick it by default.
+  selected = result.items[0]?.completes ? 1 : 0;
+  openPanel('suggest');
+});
+address.addEventListener('keydown', (e) => {
+  const rows = 1 + suggestion.items.length;
+  if (panel === 'suggest' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    e.preventDefault();
+    selected = (selected + (e.key === 'ArrowDown' ? 1 : -1) + rows) % rows;
+    renderSuggest();
+  } else if (e.key === 'Escape') {
+    if (panel === 'suggest') { closePanel('suggest'); selected = 0; }
+    else { address.blur(); send('focusPage'); }
+  }
+});
+
+function renderSuggest() {
+  const { kind, items, query } = suggestion;
+  const box = $('suggest');
+  const rows = [];
+
+  const action = el('div', 'row');
+  action.append(el('span', 'ic'));
+  action.firstChild.append(svg(kind === 'open' ? ICON_GLOBE : ICON_SEARCH));
+  if (kind === 'open') action.append(el('span', 't', bareUrl(query.trim())), el('span', 'u', 'Open'));
+  else action.append(el('span', 't', query.trim()), el('span', 'u', 'Search'));
+  rows.push(action);
+
+  for (const item of items) {
+    const row = el('div', 'row');
+    const ic = el('span', 'ic');
+    ic.append(siteIcon(item.favicon, siteName(item.url)));
+    const title = el('span', 't');
+    title.append(highlight(item.title || siteName(item.url), query));
+    const url = el('span', 'u');
+    url.append(highlight(bareUrl(item.url), query));
+    row.append(ic, title, url);
+    if (item.favorite) {
+      row.append(svg('<svg viewBox="0 0 16 16"><path d="m8 2.5 1.7 3.6 3.9.5-2.9 2.7.8 3.9L8 11.3l-3.5 1.9.8-3.9-2.9-2.7 3.9-.5z"/></svg>', 'fav-star'));
+    }
+    rows.push(row);
+  }
+
+  rows.forEach((row, i) => {
+    row.id = `sg-${i}`;
+    row.role = 'option';
+    row.classList.toggle('sel', i === selected);
+    row.setAttribute('aria-selected', String(i === selected));
+    row.onmousemove = () => { if (selected !== i) { selected = i; renderSuggest(); } };
+    row.onmousedown = (e) => { e.preventDefault(); selected = i; $('addressform').requestSubmit(); };
+  });
+  box.replaceChildren(...rows);
+  address.setAttribute('aria-activedescendant', `sg-${selected}`);
+}
+
+// ---- Tab spread: hover the dots (or press Ctrl+Tab) to see your tabs as snapshots ----
+let spreadTimer = null;
+function spreadWanted() { return dotsEl.matches(':hover') || panelEl.matches(':hover'); }
+dotsEl.addEventListener('mouseenter', () => {
+  clearTimeout(spreadTimer);
+  if (panel && panel !== 'spread') return;
+  spreadTimer = setTimeout(() => openPanel('spread'), 260);
+});
+const leaveSpread = () => {
+  clearTimeout(spreadTimer);
+  spreadTimer = setTimeout(() => { if (panel === 'spread' && !spreadWanted()) closePanel('spread'); }, 380);
+};
+dotsEl.addEventListener('mouseleave', leaveSpread);
+panelEl.addEventListener('mouseleave', () => { if (panel === 'spread') leaveSpread(); });
+panelEl.addEventListener('mouseenter', () => { if (panel === 'spread') clearTimeout(spreadTimer); });
+on('spread-peek', () => {
+  if (panel && panel !== 'spread') return;
+  openPanel('spread');
+  leaveSpreadAfter(1300);
+});
+function leaveSpreadAfter(ms) {
+  clearTimeout(spreadTimer);
+  spreadTimer = setTimeout(() => { if (panel === 'spread' && !spreadWanted()) closePanel('spread'); }, ms);
+}
+
+function renderSpread() {
+  const state = lastState;
+  if (!state) return;
+  const box = $('spread');
+  box.style.setProperty('--cols', Math.min(4, Math.max(1, state.tabs.length)));
+  box.replaceChildren(...state.tabs.map((t) => {
+    const name = t.url ? siteName(t.url) : 'New tab';
+    const card = el('div', 'card' + (t.id === state.activeId ? ' active' : ''));
+    card.tabIndex = 0;
+    card.role = 'button';
+    card.setAttribute('aria-label', t.title);
+
+    const shot = el('div', 'shot');
+    if (thumbs.has(t.id)) {
+      const img = el('img', 'page');
+      img.alt = '';
+      img.src = thumbs.get(t.id);
+      shot.append(img);
+    } else {
+      shot.append(siteIcon(t.favicon, name, 'big'));
+    }
+    const label = el('div', 'label');
+    label.append(siteIcon(t.favicon, name), el('span', 'title', t.url ? t.title : 'New tab'));
+    const x = el('button', 'x');
+    x.title = 'Close tab';
+    x.setAttribute('aria-label', `Close ${t.title}`);
+    x.tabIndex = -1;
+    x.append(svg(ICON_X));
+    x.onclick = (e) => { e.stopPropagation(); send('closeTab', t.id); };
+
+    card.append(shot, label, x);
+    card.onclick = () => { closePanel('spread', { now: true }); send('switchTab', t.id); };
+    card.onauxclick = (e) => { if (e.button === 1) send('closeTab', t.id); };
+    card.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); card.click(); } };
+    return card;
+  }));
+}
+on('thumb', ({ id, data }) => {
+  if (data) thumbs.set(id, data); else thumbs.delete(id);
+  if (panel === 'spread') renderSpread();
+});
+
+// ---- Find on page ----
+const findInput = $('findinput');
+const findCount = $('findcount');
+let findText = '';
+on('find-open', () => {
+  closePanel();
+  document.body.classList.add('finding');
+  findInput.focus();
+  findInput.select();
+  if (findInput.value) { findText = ''; runFind(true); }
+});
+on('find-close', () => {
+  document.body.classList.remove('finding');
+  findCount.textContent = '';
+});
+on('find-step', (dir) => runFind(dir > 0));
+on('find-result', ({ active, matches }) => {
+  findCount.classList.toggle('none', !!findInput.value && matches === 0);
+  findCount.textContent = !findInput.value ? '' : matches ? `${active} of ${matches}` : 'No matches';
+});
+function runFind(forward = true) {
+  const text = findInput.value;
+  const newSession = text !== findText;
+  findText = text;
+  send('find', { text, forward, newSession });
+}
+findInput.addEventListener('input', () => runFind(true));
+$('findbar').onsubmit = (e) => e.preventDefault();
+findInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); runFind(!e.shiftKey); }
+  if (e.key === 'Escape') { e.preventDefault(); send('findStop'); }
+});
+$('findnext').onclick = () => runFind(true);
+$('findprev').onclick = () => runFind(false);
+$('findclose').onclick = () => send('findStop');
+
+// ---- Downloads ----
+function formatBytes(n) {
+  if (!n) return '0 KB';
+  const units = ['bytes', 'KB', 'MB', 'GB'];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return `${n < 10 && i > 0 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
+}
+function fileGlyph(name) {
+  const ext = (name.split('.').pop() || '').slice(0, 4).toUpperCase();
+  const g = svg('<svg class="file" viewBox="0 0 28 32"><path d="M4 2.5h13l7 7V29.5H4z"/><text x="14" y="23"></text></svg>');
+  g.querySelector('text').textContent = name.includes('.') ? ext : '';
+  return g;
+}
+on('downloads', (list) => {
+  downloads = list;
+  const btn = $('dl');
+  btn.hidden = list.length === 0;
+  const active = list.filter((d) => d.state === 'progressing');
+  const total = active.reduce((a, d) => a + (d.total || 0), 0);
+  const got = active.reduce((a, d) => a + (d.received || 0), 0);
+  btn.classList.toggle('idle', active.length === 0);
+  btn.querySelector('.progress').style.strokeDashoffset = String(total ? 100 - (got / total) * 100 : 75);
+  btn.title = active.length ? `Downloading ${active.length === 1 ? active[0].name : `${active.length} files`}` : 'Downloads';
+  if (panel === 'downloads') { if (list.length) renderDownloads(); else closePanel('downloads'); }
+});
+function renderDownloads() {
+  const box = $('downloads');
+  const rows = downloads.map((d) => {
+    const row = el('div', 'dlrow' + (d.state === 'completed' ? ' done' : ''));
+    const meta = el('div', 'meta');
+    meta.append(el('div', 'name', d.name));
+    if (d.state === 'progressing') {
+      const bar = el('div', 'bar');
+      const fill = el('i');
+      fill.style.width = d.total ? `${(d.received / d.total) * 100}%` : '30%';
+      bar.append(fill);
+      meta.append(bar, el('div', 'sub', d.total ? `${formatBytes(d.received)} of ${formatBytes(d.total)}` : formatBytes(d.received)));
+    } else {
+      const text = { completed: formatBytes(d.received || d.total), cancelled: 'Cancelled', interrupted: 'Failed' }[d.state] || '';
+      meta.append(el('div', 'sub', text));
+    }
+    row.append(fileGlyph(d.name), meta);
+    if (d.state === 'progressing') {
+      const b = el('button', 'icon');
+      b.title = 'Cancel download';
+      b.setAttribute('aria-label', `Cancel ${d.name}`);
+      b.append(svg(ICON_X));
+      b.onclick = () => send('dlCancel', d.id);
+      row.append(b);
+    } else if (d.state === 'completed') {
+      const b = el('button', 'icon');
+      b.title = 'Show in folder';
+      b.setAttribute('aria-label', `Show ${d.name} in folder`);
+      b.append(svg(ICON_FOLDER));
+      b.onclick = (e) => { e.stopPropagation(); send('dlShow', d.id); };
+      row.append(b);
+      row.title = 'Open';
+      row.onclick = () => send('dlOpen', d.id);
+    }
+    return row;
+  });
+  const foot = el('div', 'dlfoot');
+  if (downloads.some((d) => d.state !== 'progressing')) {
+    const clear = el('button', 'textbtn', 'Clear list');
+    clear.onclick = () => send('dlClear');
+    foot.append(clear);
+  }
+  box.replaceChildren(...rows, foot);
+}
+// Close the downloads panel when the pointer leaves the dock.
+panelEl.addEventListener('mouseleave', () => {
+  if (panel === 'downloads') setTimeout(() => { if (panel === 'downloads' && !panelEl.matches(':hover') && !$('dl').matches(':hover')) closePanel('downloads'); }, 600);
+});
+
+// ---- Dock mode and state ----
+on('focus-address', () => { address.focus(); address.select(); });
+on('dock', ({ mode, room }) => {
+  document.body.dataset.mode = mode;
+  document.documentElement.style.setProperty('--room', `${room}px`);
+  if (mode === 'rest' || mode === 'hidden') closePanel();
+});
+on('state', render);
+
+function showSite(text, { empty = false, preview = false, secure = false } = {}) {
+  host.textContent = text;
+  display.classList.toggle('empty', empty);
+  display.classList.toggle('preview', preview);
+  display.classList.toggle('secure', secure);
+}
+function showActiveSite() {
+  const a = lastState?.active || {};
+  const site = siteName(a.url);
+  showSite(site || 'Search or type an address', { empty: !site, secure: !!a.secure });
+}
+
+function render(state) {
+  lastState = state;
+  const a = state.active || {};
+
+  document.documentElement.style.setProperty('--site', usableColor(a.themeColor) || 'var(--ink)');
+  document.body.classList.toggle('loading', !!a.loading);
+
+  if (!previewing) showActiveSite();
+  if (document.activeElement !== address) address.value = a.url || '';
+
+  $('back').disabled = !a.canGoBack;
+  $('forward').disabled = !a.canGoForward;
+  $('reload').classList.toggle('loading', !!a.loading);
+  $('reload').title = a.loading ? 'Stop' : 'Reload';
+  $('reload').hidden = !a.url;
+  $('star').hidden = !a.canBookmark;
+  $('star').classList.toggle('on', !!a.bookmarked);
+  $('star').title = a.bookmarked ? 'Remove bookmark' : 'Bookmark this page';
+  $('winmax').title = state.maximized ? 'Restore' : 'Maximize';
+
+  // Forget snapshots of closed tabs.
+  for (const id of thumbs.keys()) if (!state.tabs.some((t) => t.id === id)) thumbs.delete(id);
+
+  // Tabs as dots. Hovering one previews its name in the address area.
+  const dots = state.tabs.map((t) => {
+    const dot = el('button', 'dot' + (t.id === state.activeId ? ' active' : '') + (t.loading ? ' loading' : ''));
+    dot.role = 'tab';
+    dot.setAttribute('aria-label', t.title);
+    dot.setAttribute('aria-selected', String(t.id === state.activeId));
+    dot.onclick = () => send('switchTab', t.id);
+    dot.onauxclick = (e) => { if (e.button === 1) send('closeTab', t.id); };
+    dot.oncontextmenu = (e) => { e.preventDefault(); send('tabMenu', t.id); };
+    dot.onmouseenter = () => {
+      if (capsule.classList.contains('editing')) return;
+      previewing = true;
+      showSite(t.id === state.activeId ? (siteName(t.url) || t.title) : t.title, { preview: t.id !== state.activeId });
+    };
+    dot.onmouseleave = () => { previewing = false; showActiveSite(); };
+    return dot;
+  });
+  if (!dotsEl.querySelector('.dot:hover')) dotsEl.replaceChildren(...dots);
+  else previewing = true; // keep the preview steady until the cursor leaves
+  dotsEl.querySelector('.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+
+  if (panel === 'spread') renderSpread();
+}
