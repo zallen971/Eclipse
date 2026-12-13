@@ -169,7 +169,7 @@ or a connected iPhone and press **Run** (⌘R).
 | Search engine (default; also in Settings) | `SEARCH_ENGINE` and `SEARCH_ENGINES` in `main.js` | `defaultSearchEngine` in `BrowserModel.swift`, `SearchEngine` in `Settings.swift` |
 | Home page (default; also in Settings) | `HOME_PAGE` in `main.js` | `defaultHomePage` in `BrowserModel.swift` |
 | App ID | `build.appId` in `package.json` | `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml` |
-| Icon | `desktop/build/icon.png` (1024×1024) | `ios/Eclipse/Assets.xcassets/AppIcon.appiconset/icon.png` (1024×1024, no transparency) |
+| Icon | `desktop/build/icon.png` (1024×1024, Windows/Linux); `desktop/build/icon.icns` (Mac) | `ios/Eclipse/Assets.xcassets/AppIcon.appiconset/icon.png` (1024×1024, no transparency) |
 | Look | `desktop/ui/style.css` (colors at the top); dock size, wake distance and timing in `DOCK` in `main.js` | `DockColors` and `DockMetrics` in `ios/Eclipse/ContentView.swift` |
 
 ## Keep it updated
@@ -192,7 +192,8 @@ desktop/
   ui/style.css     browser look (follows the system's light/dark mode)
   ui/newtab.html   start page with favorites (ui/newtab.js renders them)
   ui/settings.html the Settings page (ui/settings.js)
-  build/icon.png   app icon
+  build/icon.png   app icon (Windows/Linux)
+  build/icon.icns  app icon (Mac)
 ios/
   project.yml                 XcodeGen project definition
   Eclipse/EclipseApp.swift
