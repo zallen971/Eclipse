@@ -75,6 +75,11 @@ keyboard shortcuts for extensions, Chrome sync, and anything an extension sets u
 `chrome.runtime.onInstalled`). Web Store extensions are kept up to date automatically. They are stored in
 the app's data folder under `Extensions`, and which ones are turned off is kept in `extensions.json`.
 
+**About Google sign-in.** Google refuses to sign in browsers built on Electron ("This browser or app may
+not be secure"). To get past that, the browser presents itself as Firefox on `accounts.google.com` only
+(`setupSignIn` in `main.js` and `signin-preload.js`); every other site, including Gmail, sees Chrome.
+Google can change its checks at any time, so this may stop working.
+
 ## Desktop
 
 Requires [Node.js](https://nodejs.org) 20 or newer.

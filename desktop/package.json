@@ -17,6 +17,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "signin-preload.js",
       "ui/**/*",
       "build/icon.png"
     ],

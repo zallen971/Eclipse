@@ -48,6 +48,36 @@ app.setName(APP_NAME);
 // Present as plain Chrome: some sites (and the Chrome Web Store) refuse or degrade for "Electron".
 app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|my-browser|MyBrowser|My Browser)\/[^ ]+/g, '');
 
+// ---- Google sign-in ---------------------------------------------------------
+// Google refuses to sign in browsers built on Electron ("This browser or app may not be
+// secure"). On its sign-in pages only, present as Firefox, which Google serves a different
+// sign-in flow to. Everything else, including Gmail itself, still sees Chrome.
+const SIGN_IN_HOSTS = new Set(['accounts.google.com']);
+const FIREFOX_UA = (() => {
+  // Firefox ships every 4 weeks; estimate the current version so we never look outdated
+  // (one behind, so we never claim a version that isn't out yet).
+  const v = 128 + Math.floor((Date.now() - Date.UTC(2024, 6, 9)) / (28 * 864e5)) - 1;
+  const os = process.platform === 'win32' ? 'Windows NT 10.0; Win64; x64'
+    : process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10.15' : 'X11; Linux x86_64';
+  return `Mozilla/5.0 (${os}; rv:${v}.0) Gecko/20100101 Firefox/${v}.0`;
+})();
+const isSignInUrl = (url) => { try { return SIGN_IN_HOSTS.has(new URL(url).hostname); } catch { return false; } };
+function setupSignIn() {
+  // Requests to the sign-in pages: Firefox's user agent, and none of Chrome's client hints.
+  const urls = [...SIGN_IN_HOSTS].map((h) => `https://${h}/*`);
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls }, (details, callback) => {
+    const headers = details.requestHeaders;
+    for (const name of Object.keys(headers)) if (/^sec-ch-ua/i.test(name)) delete headers[name];
+    headers['User-Agent'] = FIREFOX_UA;
+    callback({ requestHeaders: headers });
+  });
+  // What the page's own scripts see (navigator.userAgent and friends) has to match.
+  ipcMain.on('sign-in-ua', (event) => {
+    event.returnValue = isSignInUrl(event.senderFrame?.url || '') ? FIREFOX_UA : '';
+  });
+  session.defaultSession.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, 'signin-preload.js') });
+}
+
 // ---- Bookmarks (stored as JSON in the user's app-data folder) ---------------
 const bookmarksFile = () => path.join(app.getPath('userData'), 'bookmarks.json');
 let bookmarks = [];
@@ -1258,6 +1288,7 @@ app.whenReady().then(() => {
   loadBookmarks();
   loadHistory();
   setupPermissions();
+  setupSignIn();
   setupDownloads();
   setupExtensions().catch((err) => console.error('Extensions failed to start:', err));
   buildMenu();
