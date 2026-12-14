@@ -980,10 +980,13 @@ on('focus-address', (o) => {
   // this tab's address (another tab may have been left with something typed).
   if (!o?.keep || !typing) enterAddress();
 });
-on('dock', ({ mode, room }) => {
-  document.body.dataset.mode = mode;
+on('dock', ({ mode, room, overlay }) => {
+  // A toolbar at the top that hides ('tophide') keeps its look while it slides away.
+  document.body.dataset.mode = mode === 'tophide' ? 'top' : mode;
+  document.body.classList.toggle('tucked', mode === 'tophide');
+  document.body.classList.toggle('overlay', !!overlay);
   document.documentElement.style.setProperty('--room', `${room}px`);
-  if (mode === 'rest' || mode === 'hidden') closePanel();
+  if (mode === 'rest' || mode === 'hidden' || mode === 'tophide') closePanel();
   placePanel();
 });
 on('state', render);

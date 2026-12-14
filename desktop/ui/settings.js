@@ -35,6 +35,8 @@ function render() {
   }
   engine.value = state.searchEngine;
   $('toolbar').value = state.toolbar;
+  $('toolbarhide').checked = state.toolbarHide === 'on';
+  $('toolbarhiderow').hidden = state.toolbar !== 'top';
   const custom = state.homePage !== 'newtab';
   if (document.activeElement !== $('homeurl') && !$('home-url').matches(':focus')) {
     $('home-newtab').checked = !custom;
@@ -139,6 +141,7 @@ $('makedefault').onclick = async () => {
 // Check again when you come back from the system's dialog or Settings.
 window.addEventListener('focus', () => renderDefaultBrowser());
 renderDefaultBrowser();
+$('toolbarhide').onchange = () => api.call('set', { name: 'toolbarHide', value: $('toolbarhide').checked ? 'on' : 'off' });
 $('toolbar').onchange = () => api.call('set', { name: 'toolbar', value: $('toolbar').value });
 $('engine').onchange = () => api.call('set', { name: 'searchEngine', value: $('engine').value });
 $('home-newtab').onchange = () => { $('homeerr').hidden = true; api.call('set', { name: 'homePage', value: 'newtab' }); };

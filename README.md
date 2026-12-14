@@ -15,7 +15,10 @@ of its own: back and forward; the address field (the site and its path, with the
 its end); the tabs; the tools (downloads, profile, the library, and the ⋯ menu); and, on Windows and Linux, the
 window buttons (on a Mac, the window's own buttons sit at the left). Suggestions, the tab spread, the library,
 the menu and find drop down below the bar, under what opened them. Drag an empty part of the bar to move the
-window. Prefer the page to fill the window? Settings › General › Toolbar › **Floating dock at the bottom**
+window. **It hides while you read** (Settings › General › Toolbar › Hide it while you read, on by default): the
+bar slides up out of sight and the page fills the window. It comes back over the page when you move the pointer
+to the top edge, press **Ctrl/Cmd+L**, open a new tab, use find or one of its menus, and for a moment after you
+go to a page, so you see where you are. Turn the setting off to keep the bar showing, with the page below it. Prefer the page to fill the window? Settings › General › Toolbar › **Floating dock at the bottom**
 gives you the dock described next.
 
 **The floating dock (desktop, Settings › Toolbar).** No toolbar: every page fills the whole window.

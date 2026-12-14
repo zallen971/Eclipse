@@ -409,6 +409,11 @@ body[data-mode="top"] #capsule {
 body.mac[data-mode="top"] #capsule { padding-left: 86px; } /* the window's own buttons sit at the left */
 body.mac.fullscreen[data-mode="top"] #capsule { padding-left: 12px; }
 body[data-mode="top"] #capsule > *, body[data-mode="top"] .grp > * { transition: none; }
+/* Hide it while you read: the bar lies over the page, and slides up out of sight. */
+body[data-mode="top"].overlay #capsule { transition: transform .22s var(--ease), box-shadow .2s;
+  box-shadow: inset 0 -1px 0 var(--line), 0 4px 14px -6px rgb(16 18 24 / .25); }
+body[data-mode="top"].tucked #capsule { transform: translateY(-100%); box-shadow: none; }
+@media (prefers-reduced-motion: reduce) { body[data-mode="top"].overlay #capsule { transition: none; } }
 body[data-mode="top"] :is(#nav, .grp) {
   display: flex; align-items: center; gap: 2px; height: 38px; padding: 0 4px; border-radius: 12px;
   background: var(--well); flex: none;

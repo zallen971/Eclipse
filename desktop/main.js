@@ -59,8 +59,14 @@ const DOCK = {
 const TOOLBAR = {
   height: 52,      // ui/style.css matches it (--barh)
   findRoom: 64,    // room below the bar for the find box
+  nearY: 6,        // with "Hide it while you read": how close to the top edge the cursor must come
 };
 const topStyle = () => getSetting('toolbar') === 'top';
+// Settings › Toolbar › Hide it while you read: the bar slides away (the page fills the window) and comes
+// back at the top edge, for the address (Ctrl/Cmd+L), a new tab, find, a menu, or briefly after you go somewhere.
+const topAuto = () => topStyle() && getSetting('toolbarHide') === 'on';
+// The modes in which the toolbar or dock is put away.
+const tucked = (mode) => mode === 'rest' || mode === 'hidden' || mode === 'tophide';
 
 // The bar that slides in at the top when the cursor reaches the window's top edge: drag it to
 // move the window. It has the page's title and the window buttons.
@@ -291,7 +297,7 @@ function createWindow() {
     ...(IS_MAC ? { titleBarStyle: 'hidden', trafficLightPosition: { x: 14, y: 12 } } : { frame: false }),
     icon: path.join(__dirname, 'build', 'icon.png'),
   });
-  toolbarStyle = getSetting('toolbar');
+  toolbarStyle = `${getSetting('toolbar')}|${getSetting('toolbarHide')}`;
   macWindowButtons();
 
   uiView = new WebContentsView({
@@ -337,7 +343,8 @@ function homeUrl() {
 nativeTheme.on('updated', () => win?.setBackgroundColor(windowBackground()));
 
 // Pages fill the window, below the toolbar when it's at the top.
-const pageTop = () => (dock.mode === 'top' ? TOOLBAR.height : 0);
+// (A toolbar that hides lies over the page when it shows, so the page doesn't jump.)
+const pageTop = () => (dock.mode === 'top' && !topAuto() ? TOOLBAR.height : 0);
 function layoutPages() {
   if (!win) return;
   const { width, height } = win.getContentBounds();
@@ -349,7 +356,7 @@ function layout() {
   const { width } = win.getContentBounds();
   layoutPages();
   if (dock.mode !== 'hidden') uiView.setBounds(dockRect(dock.boundsMode));
-  if (dock.mode && dock.mode !== 'hidden') uiView.webContents.send('dock', { mode: dock.mode, room: panelRoom(dock.mode) });
+  if (dock.mode && dock.mode !== 'hidden') uiView.webContents.send('dock', { mode: dock.mode, room: panelRoom(dock.mode), overlay: topAuto() });
   if (topbar.shown) topView?.setBounds({ x: 0, y: 0, width, height: TOPBAR.height });
 }
 
@@ -411,17 +418,17 @@ function setTopBar(show) {
 function macWindowButtons() {
   if (!IS_MAC || !win) return;
   const top = topStyle();
-  win.setWindowButtonVisibility(top || topbar.shown);
+  win.setWindowButtonVisibility((top && dock.mode !== 'tophide' && dock.mode !== 'hidden') || (!top && topbar.shown));
   win.setWindowButtonPosition?.(top ? { x: 18, y: 19 } : { x: 14, y: 12 });
 }
 // Settings › Toolbar changed (here, or by sync): redraw in the new style.
 let toolbarStyle = null;
 function applyToolbarStyle() {
   if (!win || !uiView) return;
-  const style = getSetting('toolbar');
+  const style = `${getSetting('toolbar')}|${getSetting('toolbarHide')}`;
   if (style === toolbarStyle) return;
   toolbarStyle = style;
-  if (style === 'top') setTopBar(false);
+  if (topStyle()) setTopBar(false);
   macWindowButtons();
   dock.near = false;
   dock.mode = null;
@@ -463,6 +470,7 @@ const dock = {
 
 function dockRect(mode) {
   const { width: W, height: H } = win.getContentBounds();
+  if (mode === 'tophide') return { x: 0, y: 0, width: W, height: 0 };
   if (mode === 'top') {
     const below = Math.max(dock.panel, dock.finding ? TOOLBAR.findRoom : 0);
     return { x: 0, y: 0, width: W, height: Math.min(H, TOOLBAR.height + below) };
@@ -493,8 +501,12 @@ function panelRoom(mode) {
 
 function desiredDockMode() {
   if (isPageFullscreen) return 'hidden';
-  if (topStyle()) return 'top';
   const tab = getTab();
+  if (topStyle()) {
+    if (!topAuto() || !tab || isNewTabPage(tab) || isErrorPage(tab)) return 'top';
+    return dock.editing || dock.finding || dock.panel > 0 || dock.near || dock.menuOpen || dock.popup || dock.dragging
+      || Date.now() < dock.peekUntil ? 'top' : 'tophide';
+  }
   if (!tab) return 'rest';
   if (isNewTabPage(tab)) return 'center';
   if (dock.editing || dock.finding || dock.panel > 0 || dock.near || dock.menuOpen || dock.popup || dock.dragging
@@ -515,12 +527,16 @@ function updateDock() {
   dock.mode = mode;
   clearTimeout(dock.restTimer);
   if (prev === 'top' || mode === 'top') layoutPages();
+  if (topStyle()) macWindowButtons();
 
   if (mode === 'hidden') { uiView.setVisible(false); return; }
   uiView.setVisible(true);
-  uiView.webContents.send('dock', { mode, room: panelRoom(mode) });
+  uiView.webContents.send('dock', { mode, room: panelRoom(mode), overlay: topAuto() });
 
-  if (mode === 'rest') {
+  if (mode === 'tophide') {
+    // Let the bar slide up first, then take the view away so the page is clickable again.
+    dock.restTimer = setTimeout(() => { if (dock.mode === 'tophide') setDockBounds('tophide'); }, 260);
+  } else if (mode === 'rest') {
     // Let the capsule shrink into the line first, then shrink the view so the page is clickable again.
     dock.restTimer = setTimeout(() => { if (dock.mode === 'rest') setDockBounds('rest'); }, 320);
   } else if ((prev === 'center' && mode === 'bottom') || (prev === 'bottom' && mode === 'center')) {
@@ -540,7 +556,7 @@ function setDockBounds(mode) {
 // When the dock view moves or grows, Chromium still has the pointer at its old position
 // inside the view, so hover states go wrong until the mouse moves. Tell it where the pointer is now.
 function resyncPointer() {
-  if (!win || !uiView || dock.mode === 'rest' || dock.mode === 'hidden') return;
+  if (!win || !uiView || tucked(dock.mode)) return;
   if (dock.dragging) return; // a move without the button held would end the drag of a tab
   const p = screen.getCursorScreenPoint();
   const b = win.getContentBounds();
@@ -578,7 +594,7 @@ function setPanelHeight(px) {
   if (h === dock.panel) return;
   dock.panel = h;
   updateDock();
-  if (dock.mode && dock.mode !== 'rest' && dock.mode !== 'hidden' && !dock.anim) setDockBounds(dock.mode);
+  if (dock.mode && !tucked(dock.mode) && !dock.anim) setDockBounds(dock.mode);
 }
 
 // ---- History (stored on this computer only, in history.json) ---------------------
@@ -1316,10 +1332,13 @@ function startCursorWatch() {
     const b = win.getContentBounds();
     const x = p.x - b.x;
     const y = p.y - b.y;
-    if (dock.mode === 'top') { dock.near = false; return; } // the toolbar is always there
-    watchTopBar(x, y, b.width);
-    const near = x >= 0 && x <= b.width && y <= b.height && y >= b.height - DOCK.nearY
-      && Math.abs(x - b.width / 2) <= DOCK.nearX;
+    if (topStyle() && !topAuto()) { dock.near = false; return; } // the toolbar is always there
+    if (!topStyle()) watchTopBar(x, y, b.width);
+    // The dock wakes near the bottom center; a toolbar that hides, at the top edge, and stays
+    // while the cursor is on it (or on what's open below it).
+    const near = topStyle()
+      ? x >= 0 && x <= b.width && y >= -12 && y < (dock.mode === 'top' ? TOOLBAR.height + dock.panel + 6 : TOOLBAR.nearY)
+      : x >= 0 && x <= b.width && y <= b.height && y >= b.height - DOCK.nearY && Math.abs(x - b.width / 2) <= DOCK.nearX;
     if (near === dock.near) { clearTimeout(dock.leaveTimer); dock.leaveTimer = null; return; }
     if (near) {
       clearTimeout(dock.leaveTimer); dock.leaveTimer = null;
@@ -1504,6 +1523,7 @@ function cycleTab(step) {
 const ADDRESS_HOLD_MS = 2500;
 function focusAddress({ keep = false, hold = 0 } = {}) {
   if (!uiView) return;
+  if (dock.mode === 'tophide') peekDock(); // bring the toolbar back first
   uiView.webContents.focus();
   uiView.webContents.send('focus-address', { keep, hold });
 }
@@ -2348,7 +2368,7 @@ function buildMenu() {
 // ---- Settings (settings.json; the Settings page is ui/settings.html) ---------------
 // Each setting is stored with when it last changed, so sync can tell which change is newest.
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
-const SETTING_DEFAULTS = { searchEngine: SEARCH_ENGINE, homePage: HOME_PAGE, startShows: 'bookmarks', startFolder: '', savePasswords: 'on', adblock: 'on', adblockAllow: '[]', autoUpdate: 'on', toolbar: 'top' };
+const SETTING_DEFAULTS = { searchEngine: SEARCH_ENGINE, homePage: HOME_PAGE, startShows: 'bookmarks', startFolder: '', savePasswords: 'on', adblock: 'on', adblockAllow: '[]', autoUpdate: 'on', toolbar: 'top', toolbarHide: 'on' };
 // toolbar: 'top', a bar across the top of the window with the page below it; or 'dock', the
 // floating dock at the bottom that tucks away into a short line.
 // adblockAllow: sites where ad blocking is off, as JSON, e.g. '["example.com"]'.
@@ -2365,6 +2385,7 @@ const SETTING_VALID = {
   adblockAllow: (v) => !!parseHosts(v),
   autoUpdate: (v) => v === 'on' || v === 'off',
   toolbar: (v) => v === 'top' || v === 'dock',
+  toolbarHide: (v) => v === 'on' || v === 'off',
 };
 let settings = {}; // name -> { value, modified }
 function loadSettings() {
@@ -2386,7 +2407,7 @@ function setSetting(name, value) {
   pushSettingsPage();
   if (name.startsWith('start')) refreshStartPages();
   if (name.startsWith('adblock')) reloadAfterBlockingChange();
-  if (name === 'toolbar') applyToolbarStyle();
+  if (name === 'toolbar' || name === 'toolbarHide') applyToolbarStyle();
   return true;
 }
 const searchUrl = () => SEARCH_ENGINES[getSetting('searchEngine')].url;
@@ -2405,6 +2426,7 @@ function settingsPageState() {
   return {
     searchEngine: getSetting('searchEngine'),
     toolbar: getSetting('toolbar'),
+    toolbarHide: getSetting('toolbarHide'),
     homePage: getSetting('homePage'),
     startShows: getSetting('startShows'),
     startFolder: parseFolder(getSetting('startFolder')),
