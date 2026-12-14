@@ -40,6 +40,30 @@ function render() {
 }
 
 // ---- General ----
+const DEFAULT_NOTES = {
+  yes: 'Eclipse is your default browser. Links you click in other apps open here.',
+  no: 'Make Eclipse the browser that opens links from other apps.',
+  dev: 'Only the installed app can be your default browser (not one started with npm start).',
+  installer: 'Install Eclipse with its installer to choose it as your default browser.',
+  unknown: 'This computer doesn’t say which browser is the default.',
+  mac: 'Confirm in the window that appeared.',
+  win: 'In Settings, choose Eclipse for “Set default” (or for HTTP and HTTPS).',
+};
+async function renderDefaultBrowser(after) {
+  const d = await api.call('defaultBrowser').catch(() => null);
+  const note = !d ? 'unknown' : d.isDefault ? 'yes' : d.canSet ? (after || 'no') : d.why || 'unknown';
+  $('default-note').textContent = DEFAULT_NOTES[note];
+  $('makedefault').hidden = !d || d.isDefault || !d.canSet;
+}
+$('makedefault').onclick = async () => {
+  $('makedefault').disabled = true;
+  const r = await api.call('makeDefault').catch(() => null);
+  $('makedefault').disabled = false;
+  renderDefaultBrowser(r?.asked ? 'mac' : r?.opened ? 'win' : null);
+};
+// Check again when you come back from the system's dialog or Settings.
+window.addEventListener('focus', () => renderDefaultBrowser());
+renderDefaultBrowser();
 $('engine').onchange = () => api.call('set', { name: 'searchEngine', value: $('engine').value });
 $('home-newtab').onchange = () => { $('homeerr').hidden = true; api.call('set', { name: 'homePage', value: 'newtab' }); };
 $('home-url').onchange = () => $('homeurl').focus();
@@ -120,6 +144,7 @@ function renderSync() {
     for (const id of ['setup-go', 'setup-change', 'setup-cancel', 'pass1', 'pass2']) $(id).disabled = !!setup.busy;
     $('setup-status').textContent = setup.busy ? 'Setting up… this takes a moment.' : '';
   }
+  if (!s.on && !setup && cloudPlaces === null) findCloudPlaces();
   if (s.on) {
     setup = null;
     $('sync-folder').textContent = s.folder;
@@ -159,8 +184,25 @@ function renderSync() {
   }
 }
 
-async function chooseFolder() {
-  const r = await api.call('syncChoose');
+// One button for each cloud folder found on this computer (Google Drive first), then "Choose a folder…".
+let cloudPlaces = null;
+async function findCloudPlaces() {
+  cloudPlaces = await api.call('syncPlaces').catch(() => []) || [];
+  const buttons = cloudPlaces.map((place, i) => {
+    const b = document.createElement('button');
+    b.className = i === 0 ? 'primary' : '';
+    b.textContent = `Use ${place.name}`;
+    b.title = place.folder;
+    b.onclick = () => chooseFolder(place.folder);
+    return b;
+  });
+  $('setup').textContent = buttons.length ? 'Choose a folder…' : 'Set up sync…';
+  $('setup').className = buttons.length ? '' : 'primary';
+  $('cloudplaces').replaceChildren(...buttons, $('setup'));
+}
+
+async function chooseFolder(place) {
+  const r = await api.call(typeof place === 'string' ? 'syncUse' : 'syncChoose', place);
   if (!r) return;
   if (r.problem) {
     setup = { folder: r.folder, existing: true, error: r.problem === 'unsupported'
@@ -172,8 +214,8 @@ async function chooseFolder() {
   renderSync();
   $('pass1').focus();
 }
-$('setup').onclick = chooseFolder;
-$('setup-change').onclick = chooseFolder;
+$('setup').onclick = () => chooseFolder();
+$('setup-change').onclick = () => chooseFolder();
 $('setup-cancel').onclick = () => { setup = null; renderSync(); };
 async function startSync() {
   if (!setup || setup.busy) return;

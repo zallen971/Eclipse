@@ -42,6 +42,10 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
   Click back into the page or press Esc to close the menu.
 - The three small dots at the left of the capsule close, minimize and maximize the window. Drag the
   capsule to move the window.
+- **Moving the window:** move the pointer to the top edge of the window and a slim bar slides in with the
+  page's title and the window buttons (on a Mac, its own red, yellow and green buttons). Drag it to move
+  the window; double-click it to maximize (or whatever your system does on a double-click). It slides
+  away when the pointer leaves, and doesn't appear while a video or page is full screen.
 - The address shows just the site (e.g. `github.com`) until you click it.
 
 **The floating dock (iPhone and iPad).** The same idea, made for touch:
@@ -104,9 +108,20 @@ devices. There is no server: each device writes its own file into `Eclipse Sync`
 others'. The files are encrypted (AES-256-GCM) with a key made from a passphrase you choose (PBKDF2-SHA256, 600,000
 rounds); the cloud service can't read them, and a forgotten passphrase can't be recovered. Removing a bookmark or
 clearing history is passed on to your other devices too. Set it up in Settings › Sync with the same folder and
-passphrase on each device. iPhone and Windows can only share iCloud Drive if iCloud for Windows is installed;
+passphrase on each device. On a computer, Settings › Sync finds the folders of Google Drive (the Google Drive for
+desktop app), iCloud Drive, OneDrive and Dropbox and offers each as a one-click **Use Google Drive** button (or
+**Choose a folder…** for any other). iPhone and Windows can only share iCloud Drive if iCloud for Windows is installed;
 OneDrive and Dropbox work on iPhone through their apps. Passwords, open tabs and extensions aren't synced.
 Code: `desktop/sync.js` and `ios/Eclipse/Sync.swift` share one file format and must be kept in step.
+
+**Default browser (desktop).** Eclipse is listed as a web browser on Windows, macOS and Linux, so links you click
+in other apps can open in it. Settings › General › Default browser shows whether it is, and **Make default**:
+- **macOS** asks you to confirm.
+- **Windows** opens Settings › Default apps at Eclipse: choose it there (Windows doesn't let apps make themselves
+  the default). This needs the installer (`Eclipse Setup … .exe`), which lists Eclipse as a browser
+  (`build/installer.nsh`); uninstalling removes that.
+- **Linux** sets it with `xdg-settings` (for the `.deb`, or an AppImage added to your apps menu).
+Links open in the first profile's window. A copy started with `npm start` can't be the default.
 
 **Everything else**
 - Address bar that takes a web address or a search
@@ -215,12 +230,15 @@ desktop/
   sync.js          sync through a cloud folder: encryption, file format, merging
   import.js        importing bookmarks from other browsers and bookmarks files
   profiles.js      profiles: the list, their data folders, opening one in its own window
+  cloudfolders.js  finds Google Drive, iCloud Drive, OneDrive and Dropbox folders for sync
   settings-preload.js / signin-preload.js   page scripts for the Settings page and Google sign-in
   ui/index.html    the floating dock (address, tabs, buttons)
   ui/ui.js         renders the browser state, sends clicks to main.js
   ui/style.css     browser look (follows the system's light/dark mode)
   ui/newtab.html   start page with favorites (ui/newtab.js renders them)
   ui/settings.html the Settings page (ui/settings.js)
+  ui/topbar.html   the bar at the top for moving the window (ui/topbar.js)
+  build/installer.nsh  Windows installer: lists Eclipse as a web browser
   build/icon.png   app icon (Windows/Linux)
   build/icon.icns  app icon (Mac)
 ios/

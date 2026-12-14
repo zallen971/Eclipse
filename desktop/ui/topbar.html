@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<!-- The bar that slides in at the top of the window: drag it to move the window (see TOPBAR in main.js). -->
+<style>
+  :root {
+    --bar: rgb(255 255 255 / .96); --ink: #16181d; --muted: #6b707a; --hover: rgb(0 0 0 / .07);
+    --close: #e5484d; --line: rgb(16 18 24 / .12);
+    font: 12.5px/1 system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bar: rgb(37 39 44 / .97); --ink: #ecedef; --muted: #9a9fa8; --hover: rgb(255 255 255 / .09); --line: rgb(255 255 255 / .1); }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 38px; overflow: hidden; background: transparent; user-select: none; }
+  #bar {
+    position: absolute; inset: 0; display: flex; align-items: center;
+    background: var(--bar); border-bottom: .5px solid var(--line);
+    -webkit-app-region: drag; /* drag to move the window; double-click does what the system does */
+    transform: translateY(-100%); transition: transform .16s cubic-bezier(.2, .85, .25, 1);
+  }
+  body.shown #bar { transform: none; }
+  #title {
+    position: absolute; left: 120px; right: 120px; text-align: center; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;
+  }
+  /* Windows and Linux: the window buttons on the right. On a Mac, the system's own sit on the left. */
+  #buttons { margin-left: auto; display: flex; height: 100%; -webkit-app-region: no-drag; }
+  body.mac #buttons { display: none; }
+  #buttons button {
+    width: 46px; height: 100%; border: 0; padding: 0; background: transparent; color: var(--ink);
+    display: grid; place-items: center;
+  }
+  #buttons button:hover { background: var(--hover); }
+  #buttons #close:hover { background: var(--close); color: #fff; }
+  #buttons svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; }
+  #buttons button:focus-visible { outline: 2px solid var(--muted); outline-offset: -4px; }
+</style>
+</head>
+<body>
+  <div id="bar">
+    <div id="title"></div>
+    <div id="buttons">
+      <button id="min" aria-label="Minimize" title="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></button>
+      <button id="max" aria-label="Maximize" title="Maximize"><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9"/></svg></button>
+      <button id="close" aria-label="Close window" title="Close window"><svg viewBox="0 0 10 10"><path d="m0 0 10 10M10 0 0 10"/></svg></button>
+    </div>
+  </div>
+  <script src="topbar.js"></script>
+</body>
+</html>

@@ -22,6 +22,7 @@
       "sync.js",
       "import.js",
       "profiles.js",
+      "cloudfolders.js",
       "ui/**/*",
       "build/icon.png"
     ],
@@ -43,7 +44,20 @@
       "target": [
         "dmg"
       ],
-      "category": "public.app-category.productivity"
+      "category": "public.app-category.productivity",
+      "extendInfo": {
+        "CFBundleDocumentTypes": [
+          {
+            "CFBundleTypeName": "HTML document",
+            "CFBundleTypeRole": "Viewer",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": [
+              "public.html",
+              "public.xhtml"
+            ]
+          }
+        ]
+      }
     },
     "linux": {
       "target": [
@@ -51,9 +65,23 @@
         "deb"
       ],
       "category": "Network",
-      "syncDesktopName": true
+      "syncDesktopName": true,
+      "mimeTypes": [
+        "text/html",
+        "application/xhtml+xml"
+      ]
     },
-    "publish": null
+    "publish": null,
+    "protocols": [
+      {
+        "name": "Web page",
+        "schemes": [
+          "http",
+          "https"
+        ],
+        "role": "Viewer"
+      }
+    ]
   },
   "devDependencies": {
     "electron": "^45.7.0",

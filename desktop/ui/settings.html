@@ -78,6 +78,10 @@
     <h2 id="h-general">General</h2>
     <div class="group">
       <div class="row">
+        <div class="label"><b>Default browser</b><small id="default-note">Checking…</small></div>
+        <button class="primary" id="makedefault" hidden>Make default</button>
+      </div>
+      <div class="row">
         <div class="label"><b id="engine-label">Search engine</b><small>Used when you type something that isn’t a web address.</small></div>
         <select id="engine" aria-labelledby="engine-label"></select>
       </div>
@@ -172,7 +176,7 @@
         <div class="label"><b>Your bookmarks, history and settings on all your devices</b>
           <small>Sync works through a folder that iCloud Drive, OneDrive, Dropbox or Google Drive already keeps the same on your devices.
           Everything in it is encrypted with a passphrase only you know, so the cloud service can’t read it.</small></div>
-        <div class="actions"><button class="primary" id="setup">Set up sync…</button></div>
+        <div class="actions" id="cloudplaces"><button class="primary" id="setup">Set up sync…</button></div>
       </div>
     </div>
 

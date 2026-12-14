@@ -54,6 +54,13 @@ const DOCK = {
   centerAt: 0.36,  // new tab: capsule's vertical position, as a fraction of window height
   peekMs: 1600,    // after navigating, show the dock this long so you see where you are
 };
+// The bar that slides in at the top when the cursor reaches the window's top edge: drag it to
+// move the window. It has the page's title and the window buttons.
+const TOPBAR = {
+  height: 38,      // the bar's height (ui/topbar.html matches it)
+  nearY: 8,        // how close to the top edge the cursor must come to show it
+  leaveMs: 450,    // how long it stays after the cursor leaves it
+};
 
 app.setName(APP_NAME);
 // Present as plain Chrome: some sites (and the Chrome Web Store) refuse or degrade for "Electron".
@@ -243,7 +250,7 @@ function createWindow() {
     title: windowTitle(),
     backgroundColor: windowBackground(),
     // No title bar or frame: pages fill the window, and the dock holds the window controls.
-    ...(IS_MAC ? { titleBarStyle: 'hidden' } : { frame: false }),
+    ...(IS_MAC ? { titleBarStyle: 'hidden', trafficLightPosition: { x: 14, y: 12 } } : { frame: false }),
     icon: path.join(__dirname, 'build', 'icon.png'),
   });
   if (IS_MAC) win.setWindowButtonVisibility(false);
@@ -262,13 +269,18 @@ function createWindow() {
   uiView.webContents.loadFile(path.join(__dirname, 'ui', 'index.html'), {
     query: { platform: process.platform },
   });
-  uiView.webContents.once('did-finish-load', () => newTab(homeUrl()));
+  uiView.webContents.once('did-finish-load', () => {
+    // Links that started the browser (see "Links from other apps") open instead of the home page.
+    const urls = launchUrls.splice(0);
+    if (urls.length) for (const url of urls) newTab(url); else newTab(homeUrl());
+  });
+  createTopBar();
 
   win.on('resize', layout);
   win.on('focus', () => { if (Date.now() - syncRun.last > 15000) syncNow(); }); // catch up with other devices
   win.on('maximize', pushState);
   win.on('unmaximize', pushState);
-  win.on('closed', () => { win = null; uiView = null; tabs.length = 0; stopCursorWatch(); });
+  win.on('closed', () => { win = null; uiView = null; topView = null; topbar.shown = false; tabs.length = 0; stopCursorWatch(); });
   startCursorWatch();
   layout();
 }
@@ -286,6 +298,74 @@ function layout() {
   for (const t of tabs) t.view.setBounds({ x: 0, y: 0, width, height });
   if (dock.mode !== 'hidden') uiView.setBounds(dockRect(dock.boundsMode));
   if (dock.mode && dock.mode !== 'hidden') uiView.webContents.send('dock', { mode: dock.mode, room: panelRoom(dock.mode) });
+  if (topbar.shown) topView?.setBounds({ x: 0, y: 0, width, height: TOPBAR.height });
+}
+
+// ---- The top bar (move the window) ----------------------------------------------
+let topView;
+const topbar = { shown: false, leaveTimer: null, hideTimer: null };
+
+function createTopBar() {
+  topView = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      session: session.fromPartition('dock-ui'),
+    },
+  });
+  topView.setBackgroundColor('#00000000');
+  topView.setVisible(false);
+  win.contentView.addChildView(topView);
+  topView.webContents.loadFile(path.join(__dirname, 'ui', 'topbar.html'), { query: { platform: process.platform } });
+  topView.webContents.on('did-finish-load', pushTopBar);
+}
+
+// Keeps the dock, then the top bar, above the pages.
+function raiseOverlays() {
+  if (uiView) win.contentView.addChildView(uiView);
+  if (topView) win.contentView.addChildView(topView);
+}
+
+function pushTopBar() {
+  if (!win || !topView) return;
+  const active = getTab();
+  topView.webContents.send('top', {
+    shown: topbar.shown,
+    title: active ? active.title || 'New Tab' : '',
+    maximized: win.isMaximized(),
+  });
+}
+
+function setTopBar(show) {
+  if (!win || !topView || show === topbar.shown) return;
+  topbar.shown = show;
+  clearTimeout(topbar.hideTimer);
+  if (show) {
+    topView.setBounds({ x: 0, y: 0, width: win.getContentBounds().width, height: TOPBAR.height });
+    topView.setVisible(true);
+    if (IS_MAC) win.setWindowButtonVisibility(true);
+    pushTopBar();
+  } else {
+    pushTopBar(); // slides it out, then it's taken away so it doesn't catch clicks
+    if (IS_MAC) win.setWindowButtonVisibility(false);
+    topbar.hideTimer = setTimeout(() => { if (!topbar.shown) topView?.setVisible(false); }, 180);
+  }
+}
+
+// Called with the cursor's position in the window (see startCursorWatch).
+function watchTopBar(x, y, width) {
+  const blocked = isPageFullscreen || win.isFullScreen();
+  // Show it at the top edge; keep it while the cursor is on it (or just above, while dragging).
+  const reach = topbar.shown ? TOPBAR.height + 6 : TOPBAR.nearY;
+  const near = !blocked && x >= 0 && x <= width && y >= -12 && y < reach;
+  if (near) {
+    clearTimeout(topbar.leaveTimer); topbar.leaveTimer = null;
+    setTopBar(true);
+  } else if (topbar.shown && !topbar.leaveTimer) {
+    topbar.leaveTimer = setTimeout(() => { topbar.leaveTimer = null; setTopBar(false); }, blocked ? 0 : TOPBAR.leaveMs);
+  }
 }
 
 // ---- The dock ------------------------------------------------------------------
@@ -917,6 +997,7 @@ function startCursorWatch() {
     const b = win.getContentBounds();
     const x = p.x - b.x;
     const y = p.y - b.y;
+    watchTopBar(x, y, b.width);
     const near = x >= 0 && x <= b.width && y <= b.height && y >= b.height - DOCK.nearY
       && Math.abs(x - b.width / 2) <= DOCK.nearX;
     if (near === dock.near) { clearTimeout(dock.leaveTimer); dock.leaveTimer = null; return; }
@@ -946,7 +1027,7 @@ function newTab(url = homeUrl(), { activate = true } = {}) {
   };
   tabs.push(tab);
   win.contentView.addChildView(view);
-  win.contentView.addChildView(uiView); // keep the dock on top
+  raiseOverlays(); // keep the dock and the top bar on top
   view.setVisible(false);
   layout();
 
@@ -1122,6 +1203,7 @@ function pushState() {
     profile: profiles.length > 1 ? { name: currentProfile().name, color: currentProfile().color } : null,
   });
   win.setTitle(windowTitle(active ? active.title || 'New Tab' : ''));
+  if (topbar.shown) pushTopBar();
 }
 
 // ---- Bookmarks ---------------------------------------------------------------
@@ -1378,7 +1460,9 @@ function errorPage(url, code, desc) {
 
 // ---- Messages from the dock ----------------------------------------------------
 ipcMain.on('ui', (event, action, arg) => {
-  if (event.sender !== uiView?.webContents) return; // only the trusted UI may drive tabs
+  // Only the trusted UI may drive tabs; the top bar only has the window buttons.
+  const fromTopBar = topView && event.sender === topView.webContents;
+  if (fromTopBar ? !['winClose', 'winMinimize', 'winMaximize'].includes(action) : event.sender !== uiView?.webContents) return;
   const wc = getTab()?.view.webContents;
   switch (action) {
     case 'navigate': { const url = toUrl(String(arg || '')); if (url && wc) { wc.loadURL(url); wc.focus(); } break; }
@@ -1715,6 +1799,10 @@ ipcMain.handle('settings', async (event, action, arg) => {
     case 'set': return setSetting(String(arg?.name), arg?.value);
     case 'clear': return clearBrowsingData(arg || {});
     case 'syncChoose': return chooseSyncFolder();
+    case 'syncPlaces': return CloudFolders.find();
+    case 'defaultBrowser': return defaultBrowserState();
+    case 'makeDefault': return makeDefaultBrowser();
+    case 'syncUse': return useCloudFolder(String(arg));
     case 'syncStart': return startSyncIn(arg || {});
     case 'syncNow': await syncNow(); return syncPageState();
     case 'syncKinds': return setSyncKinds(arg || {});
@@ -1840,6 +1928,7 @@ async function clearBrowsingData({ range = 'hour', history: clearHist, cookies, 
 
 // ---- Sync through a cloud folder (see sync.js) -----------------------------------------
 const Sync = require('./sync');
+const CloudFolders = require('./cloudfolders');
 const syncStateFile = () => path.join(app.getPath('userData'), 'sync.json');
 let syncState = { deviceId: '', folder: null, key: null, kinds: { bookmarks: true, history: true, settings: true }, bookmarkDeletions: [], historyClears: [], written: '' };
 const syncRun = { busy: false, last: 0, error: null, devices: [], unreadable: 0, timer: null, soon: null };
@@ -1894,7 +1983,14 @@ async function chooseSyncFolder() {
     properties: ['openDirectory', 'createDirectory'],
   });
   if (r.canceled || !r.filePaths[0]) return null;
-  const folder = r.filePaths[0];
+  return syncFolderInfo(r.filePaths[0]);
+}
+// A cloud folder found on this computer (see cloudfolders.js), picked in Settings with one click.
+async function useCloudFolder(folder) {
+  const places = await CloudFolders.find();
+  return places.some((p) => p.folder === folder) ? syncFolderInfo(folder) : null;
+}
+function syncFolderInfo(folder) {
   useSyncFolderName();
   const k = Sync.readKeyFile(folder);
   return { folder, existing: !!k && !k.unsupported && !k.unreadable, problem: k?.unsupported ? 'unsupported' : k?.unreadable ? 'unreadable' : null };
@@ -2018,8 +2114,99 @@ function setupPermissions() {
   });
 }
 
+// ---- Links from other apps (Eclipse as the default browser) ----------------------
+// Windows and Linux start the browser with the link as an argument (an instance that's already
+// open gets it through 'second-instance'); a Mac sends 'open-url' or 'open-file'. The installer
+// lists Eclipse as a browser on Windows (build/installer.nsh); package.json does it on Mac and Linux.
+const launchUrls = []; // links that arrived before the window was ready
+const OPENABLE_FILE = /\.(html?|xhtml|svg|txt)$/i;
+
+function urlsFromArgs(argv) {
+  const urls = [];
+  let rest = false; // after "--" everything is a link (how the Windows installer passes them)
+  for (const arg of argv.slice(1)) {
+    if (arg === '--') { rest = true; continue; }
+    if (!rest && arg.startsWith('-')) continue;
+    const url = linkToOpen(arg);
+    if (url) urls.push(url);
+  }
+  return urls;
+}
+// Only web pages and files a browser shows; never javascript: or other schemes.
+function linkToOpen(text) {
+  const s = String(text || '').trim();
+  if (/^https?:\/\//i.test(s)) { try { return new URL(s).href; } catch { return null; } }
+  if (/^file:\/\//i.test(s)) { try { const u = new URL(s); return OPENABLE_FILE.test(u.pathname) ? u.href : null; } catch { return null; } }
+  if (path.isAbsolute(s) && OPENABLE_FILE.test(s)) {
+    try { if (fs.statSync(s).isFile()) return require('url').pathToFileURL(s).href; } catch { /* not there */ }
+  }
+  return null;
+}
+function openFromOutside(urls) {
+  if (!urls.length) return;
+  if (!app.isReady() || !win || !uiView || !tabs.length) { launchUrls.push(...urls); if (app.isReady() && !win) showWindow(); return; }
+  for (const url of urls) newTab(url);
+  showWindow();
+}
+launchUrls.push(...urlsFromArgs(process.argv));
+app.on('open-url', (event, url) => { event.preventDefault(); openFromOutside([linkToOpen(url)].filter(Boolean)); });
+app.on('open-file', (event, file) => { event.preventDefault(); openFromOutside([linkToOpen(file)].filter(Boolean)); });
+
+// Whether Eclipse is the default browser, and making it so. Only the installed app can be: a
+// development copy (npm start) would register Electron itself.
+const DESKTOP_FILE = require('./package.json').desktopName || 'eclipse-browser.desktop';
+const WINDOWS_PROGID = 'EclipseURL'; // matches build/installer.nsh
+function run(cmd, args) {
+  return new Promise((resolve) => {
+    require('child_process').execFile(cmd, args, { timeout: 8000, windowsHide: true }, (err, stdout) => resolve(err ? null : String(stdout)));
+  });
+}
+async function regValue(key, name) {
+  const out = await run('reg', ['query', key, '/v', name]);
+  const line = out?.split(/\r?\n/).find((l) => l.trim().startsWith(`${name} `) || l.trim().startsWith(`${name}\t`));
+  return line ? line.trim().split(/\s{2,}|\t/).pop() : null;
+}
+async function windowsRegistration() {
+  if (await regValue('HKCU\\Software\\RegisteredApplications', APP_NAME)) return 'registeredAppUser';
+  if (await regValue('HKLM\\Software\\RegisteredApplications', APP_NAME)) return 'registeredAppMachine';
+  return null;
+}
+async function defaultBrowserState() {
+  if (!app.isPackaged) return { isDefault: false, canSet: false, why: 'dev' };
+  if (IS_MAC) return { isDefault: app.isDefaultProtocolClient('https'), canSet: true };
+  if (process.platform === 'win32') {
+    const registered = await windowsRegistration();
+    const choice = await regValue('HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice', 'ProgId');
+    return { isDefault: choice === WINDOWS_PROGID, canSet: !!registered, why: registered ? null : 'installer' };
+  }
+  const current = await run('xdg-settings', ['get', 'default-web-browser']);
+  return { isDefault: current?.trim() === DESKTOP_FILE, canSet: current !== null };
+}
+async function makeDefaultBrowser() {
+  const state = await defaultBrowserState();
+  if (!state.canSet) return state;
+  if (IS_MAC) {
+    // macOS asks you to confirm.
+    app.setAsDefaultProtocolClient('http');
+    app.setAsDefaultProtocolClient('https');
+    return { ...state, asked: true };
+  }
+  if (process.platform === 'win32') {
+    // Windows only lets you choose in Settings; this opens Eclipse's page there.
+    const which = await windowsRegistration();
+    await shell.openExternal(`ms-settings:defaultapps?${which}=${APP_NAME}`).catch(() => shell.openExternal('ms-settings:defaultapps'));
+    return { ...state, opened: true };
+  }
+  await run('xdg-settings', ['set', 'default-web-browser', DESKTOP_FILE]);
+  return defaultBrowserState();
+}
+
 // ---- App lifecycle ------------------------------------------------------------
-app.on('second-instance', () => { if (app.isReady()) showWindow(); });
+app.on('second-instance', (_event, argv) => {
+  if (!app.isReady()) return;
+  const urls = urlsFromArgs(argv);
+  if (urls.length) openFromOutside(urls); else showWindow();
+});
 
 app.whenReady().then(() => {
   if (!FIRST_INSTANCE) return; // this profile is already open; its window was brought forward
