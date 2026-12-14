@@ -11,6 +11,8 @@
   --rest-rim: rgb(255 255 255 / .75); /* so it reads on light and dark pages */
   --shadow: 0 0 0 .5px rgb(16 18 24 / .14), 0 2px 4px rgb(16 18 24 / .06), 0 6px 20px -6px rgb(16 18 24 / .32);
   --site: var(--ink);             /* the current site's brand color, set by ui.js */
+  --barh: 52px;                   /* the toolbar at the top (TOOLBAR.height in main.js) */
+  --bar: #f3f4f6; --field: #ffffff; --well: #e7e8eb; --line: rgb(16 18 24 / .1);
   --ease: cubic-bezier(.2, .85, .25, 1);
   font: 13.5px/1 system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", sans-serif;
   color: var(--ink);
@@ -20,6 +22,7 @@
   :root {
     --cap: #25272c; --ink: #ecedef; --muted: #8e939c; --hover: #2f3237; --ctl: #3b3e44;
     --rest: rgb(236 237 239 / .6); --rest-rim: rgb(0 0 0 / .45);
+    --bar: #1b1d22; --field: #2a2d33; --well: #26282e; --line: rgb(255 255 255 / .09);
     --shadow: 0 0 0 .5px rgb(255 255 255 / .1), 0 2px 4px rgb(0 0 0 / .25), 0 6px 20px -6px rgb(0 0 0 / .6);
   }
 }
@@ -44,15 +47,19 @@ button { font: inherit; color: inherit; }
 #capsule.editing { --w: min(680px, calc(100vw - 48px)); }
 body[data-mode="center"] #capsule { --w: min(640px, calc(100vw - 48px)); height: 54px; font-size: 15px; }
 
+/* In the dock, groups leave no box of their own (see index.html). */
+.grp { display: contents; }
+#menubtn { display: none; }
+
 /* Contents fade in once the capsule has grown, and out at once when it shrinks. */
-#capsule > * { transition: opacity .2s .12s; }
+#capsule > *, .grp > * { transition: opacity .2s .12s; }
 
 /* At rest: a short line, like a handle. It shimmers while a page loads. */
 body[data-mode="rest"] #capsule {
   width: 108px; height: 5px; bottom: 12px; padding: 0;
   background: var(--rest); box-shadow: 0 0 0 1px var(--rest-rim);
 }
-body[data-mode="rest"] #capsule > * { opacity: 0; pointer-events: none; transition: opacity .08s; }
+body[data-mode="rest"] #capsule > *, body[data-mode="rest"] .grp > * { opacity: 0; pointer-events: none; transition: opacity .08s; }
 body[data-mode="rest"].loading #capsule {
   background: linear-gradient(90deg, var(--rest) 20%, var(--site) 50%, var(--rest) 80%) 0 0 / 300% 100%;
   animation: shimmer 1.3s linear infinite;
@@ -138,15 +145,14 @@ button.icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor;
 .card.dragging .shot { transform: scale(.95); }
 
 /* ---- Editing and new tab ---- */
-#capsule.editing #nav, body[data-mode="center"] #nav,
-#capsule.editing #winctl, #capsule.editing #actions { display: none; }
+body:not([data-mode="top"]) #capsule.editing :is(#nav, #winctl, #actions), body[data-mode="center"] #nav { display: none; }
 body[data-mode="center"] #capsule.editing #winctl { display: flex; }
-#capsule.editing { padding-left: 10px; }
+body:not([data-mode="top"]) #capsule.editing { padding-left: 10px; }
 
 /* ---- Find on page: the capsule becomes a find bar ---- */
 #findbar { display: none; flex: 1; min-width: 0; height: 100%; align-items: center; gap: 2px; }
-body.finding #capsule { --w: min(460px, calc(100vw - 48px)); padding-left: 16px; }
-body.finding #capsule > :not(#findbar) { display: none; }
+body.finding:not([data-mode="top"]) #capsule { --w: min(460px, calc(100vw - 48px)); padding-left: 16px; }
+body.finding:not([data-mode="top"]) #capsule > :not(#findbar) { display: none; }
 body.finding #findbar { display: flex; }
 #findbar .glass { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-linecap: round; }
 #findinput { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: none; padding: 0 10px;
@@ -160,10 +166,11 @@ body.finding #findbar { display: flex; }
 #profile { width: 30px; height: 30px; }
 #profileinit { width: 20px; height: 20px; border-radius: 999px; display: grid; place-items: center;
   background: var(--profile, #64748b); color: #fff; font-size: 11px; font-weight: 650; line-height: 1; }
-#capsule.editing #profile { display: none; }
+body:not([data-mode="top"]) #capsule.editing #profile { display: none; }
 
 /* ---- Private window: a deep violet capsule, and a mask in place of the profile badge ---- */
-#capsule.private { --cap: #2a1f42; --ink: #f1ecff; --muted: #b3a6d4; --hover: #3a2d5a; --ctl: #4d3f6e; color: var(--ink); }
+#capsule.private { --cap: #2a1f42; --ink: #f1ecff; --muted: #b3a6d4; --hover: #3a2d5a; --ctl: #4d3f6e; color: var(--ink);
+  --bar: #241a3a; --field: #33284f; --well: #2e2348; --line: rgb(255 255 255 / .1); }
 #profile.private #profileinit { background: #7c3aed; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M3 8.2c0-1 .8-1.7 1.8-1.7h10.4c1 0 1.8.7 1.8 1.7v.6c0 2.1-1.4 3.7-3.2 3.7-1.3 0-2-.8-2.6-1.8-.3-.5-.6-.7-1.2-.7s-.9.2-1.2.7c-.6 1-1.3 1.8-2.6 1.8C4.4 12.5 3 10.9 3 8.8Z' fill='%23fff'/%3E%3C/svg%3E"); background-size: 16px; background-position: center; background-repeat: no-repeat; }
 
 /* ---- Downloads button: a ring that fills as files download ---- */
@@ -178,8 +185,14 @@ body.finding #findbar { display: flex; }
 #dl.idle .progress { opacity: 0; }
 /* While typing, the downloads button makes room; the library button stays, so it can be reached
    on the start page too, where the address field has focus. */
-#capsule.editing #dl { display: none; }
-#more.open { background: var(--hover); }
+body:not([data-mode="top"]) #capsule.editing #dl { display: none; }
+#more.open, #menubtn.open, #libsettings.open { background: var(--hover); }
+/* An update is ready: a dot on the buttons that lead to the menu. */
+.newsdot { position: relative; }
+.newsdot::after { content: ""; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%;
+  background: #2563eb; box-shadow: 0 0 0 1.5px var(--cap); }
+#tools .newsdot::after { box-shadow: 0 0 0 1.5px var(--well); }
+@media (prefers-color-scheme: dark) { .newsdot::after { background: #60a5fa; } }
 
 /* ---- Panels: rise above the capsule ---- */
 :root { --caph: 46px; }
@@ -201,6 +214,8 @@ body[data-mode="center"] #panel.show { translate: 0 0; }
 #panel > div { display: none; }
 #panel[data-kind="suggest"] #suggest { display: block; }
 #panel[data-kind="library"] #library { display: flex; }
+#panel[data-kind="pagemenu"] #pagemenu { display: flex; }
+#panel[data-kind="pagemenu"] { --pw: 320px; }
 #panel[data-kind="spread"] #spread { display: grid; }
 #panel[data-kind="spread"] { width: fit-content; }
 #panel[data-kind="suggest"] { --pw: min(680px, calc(100vw - 48px)); }
@@ -358,3 +373,88 @@ body[data-mode="center"] #panel.show { translate: 0 0; }
   .dot.loading::before { animation: none; }
   #panel, .card .shot, #dl .progress, .switch, .switch::after { transition: none; }
 }
+
+/* ---- The menu (•••) ---- */
+#pagemenu { flex-direction: column; gap: 1px; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.mi { display: flex; align-items: center; gap: 12px; min-height: 36px; padding: 0 12px; border: 0; border-radius: 10px;
+  background: none; text-align: left; width: 100%; flex: none; outline: none; }
+button.mi:hover:not(:disabled), button.mi:focus-visible { background: var(--hover); }
+button.mi:focus-visible { outline: none; box-shadow: inset 0 0 0 1.5px var(--muted); }
+button.mi:disabled { opacity: .4; }
+.mi svg.g { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--muted); stroke-width: 1.5;
+  stroke-linecap: round; stroke-linejoin: round; }
+.mi .l { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 8px 0; }
+.mi .l b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mi .l small { color: var(--muted); font-size: 12px; line-height: 1.35; }
+.mi kbd { font: inherit; font-size: 12px; color: var(--muted); flex: none; }
+.mi .act { flex: none; border: 0; border-radius: 8px; padding: 6px 10px; font-size: 12.5px; font-weight: 550;
+  background: var(--hover); color: var(--ink); }
+.mi .act:hover { filter: brightness(.96); }
+.mi .act.primary { background: var(--ink); color: var(--cap); }
+.mi .meter { height: 3px; border-radius: 3px; background: var(--hover); overflow: hidden; margin-top: 3px; }
+.mi .meter i { display: block; height: 100%; background: var(--site); border-radius: 3px; transition: width .3s; }
+.mi .spin { width: 14px; height: 14px; flex: none; border-radius: 50%; border: 1.5px solid var(--hover); border-top-color: var(--muted);
+  animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.sep { height: 1px; background: var(--hover); margin: 4px 8px; flex: none; }
+
+/* ---- The toolbar at the top (Settings › Toolbar › At the top) ----
+   A bar across the window with the page below it. Each part has an area of its own:
+   back and forward · the address (with bookmark and reload) · the tabs · the tools · the window buttons. */
+body[data-mode="top"] #capsule {
+  left: 0; right: 0; top: 0; bottom: auto; transform: none; width: auto; height: var(--barh);
+  border-radius: 0; overflow: visible; gap: 8px; padding: 0 10px 0 12px; font-size: 13.5px;
+  background: var(--bar); box-shadow: inset 0 -1px 0 var(--line); transition: none;
+}
+body.mac[data-mode="top"] #capsule { padding-left: 86px; } /* the window's own buttons sit at the left */
+body.mac.fullscreen[data-mode="top"] #capsule { padding-left: 12px; }
+body[data-mode="top"] #capsule > *, body[data-mode="top"] .grp > * { transition: none; }
+body[data-mode="top"] :is(#nav, .grp) {
+  display: flex; align-items: center; gap: 2px; height: 38px; padding: 0 4px; border-radius: 12px;
+  background: var(--well); flex: none;
+}
+body[data-mode="top"] #nav { order: 1; }
+body[data-mode="top"] #field { order: 2; flex: 1 1 auto; min-width: 160px; padding: 0 4px 0 2px;
+  background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
+body[data-mode="top"] #field:focus-within { box-shadow: inset 0 0 0 1.5px var(--site); }
+body[data-mode="top"] #tabsgrp { order: 3; padding: 0 2px 0 6px; }
+body[data-mode="top"] #tools { order: 4; }
+body[data-mode="top"] #winctl { order: 5; }
+body[data-mode="top"] button.icon { width: 32px; height: 32px; border-radius: 9px; }
+body[data-mode="top"] #menubtn { display: grid; }
+body[data-mode="top"] #dl[hidden] { display: none; }
+
+/* The address: the site and its path while you read, the whole address while you type. */
+body[data-mode="top"] #address { padding: 0 10px; }
+body[data-mode="top"] #display { justify-content: flex-start; padding: 0 10px; gap: 7px; font-weight: 500; letter-spacing: 0; }
+#path { display: none; }
+body[data-mode="top"] #path { display: block; color: var(--muted); font-weight: 400; overflow: hidden; text-overflow: ellipsis; min-width: 0; margin-left: -7px; }
+body[data-mode="top"] #host { flex: none; max-width: 70%; }
+body[data-mode="top"] #actions button { width: 30px; height: 30px; opacity: 1; }
+body[data-mode="top"] #capsule.editing #actions { display: none; }
+
+/* Tabs */
+body[data-mode="top"] #dots { max-width: min(320px, 28vw); margin: 0; }
+
+/* Window buttons (Windows and Linux): minimize, maximize, close, at the right. A Mac has its own. */
+body.mac[data-mode="top"] #winctl { display: none; }
+body[data-mode="top"] #winctl { gap: 2px; margin: 0 0 0 2px; }
+body[data-mode="top"] #winctl button { width: 36px; height: 32px; border-radius: 9px; background: none; }
+body[data-mode="top"] #winctl svg { width: 12px; height: 12px; opacity: .8; stroke: var(--ink); }
+body[data-mode="top"] #winctl button:hover { background: var(--hover); }
+body[data-mode="top"] #winctl button:hover svg { stroke: var(--ink); }
+body[data-mode="top"] #winctl #winclose { order: 3; }
+#winctl .sq { display: none; }
+body[data-mode="top"] #winctl #winmax svg:not(.sq) { display: none; }
+body[data-mode="top"] #winctl #winmax .sq { display: block; fill: none; }
+body[data-mode="top"] #winctl #winclose:hover { background: #e5484d; }
+body[data-mode="top"] #winctl #winclose:hover svg { stroke: #fff; }
+
+/* Panels and find drop below the bar, under what opened them (ui.js sets --panel-x). */
+body[data-mode="top"] #panel { top: calc(var(--barh) + 6px); bottom: auto; left: var(--panel-x, 50%); transform: none; translate: 0 -6px; }
+body[data-mode="top"] #panel.show { translate: 0 0; }
+body[data-mode="top"] #findbar {
+  position: fixed; top: calc(var(--barh) + 8px); right: 12px; width: min(420px, calc(100vw - 24px)); height: 44px;
+  padding: 0 6px 0 14px; background: var(--cap); border-radius: 14px; box-shadow: var(--shadow);
+}
+@media (prefers-reduced-motion: reduce) { .mi .spin { animation: none; } }

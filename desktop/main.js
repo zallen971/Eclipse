@@ -54,6 +54,14 @@ const DOCK = {
   centerAt: 0.36,  // new tab: capsule's vertical position, as a fraction of window height
   peekMs: 1600,    // after navigating, show the dock this long so you see where you are
 };
+// The toolbar at the top (Settings › Toolbar › At the top): pages sit below it. The dock view is the
+// bar, and grows downward over the page while a panel or find is open below the bar.
+const TOOLBAR = {
+  height: 52,      // ui/style.css matches it (--barh)
+  findRoom: 64,    // room below the bar for the find box
+};
+const topStyle = () => getSetting('toolbar') === 'top';
+
 // The bar that slides in at the top when the cursor reaches the window's top edge: drag it to
 // move the window. It has the page's title and the window buttons.
 const TOPBAR = {
@@ -277,7 +285,8 @@ function createWindow() {
     ...(IS_MAC ? { titleBarStyle: 'hidden', trafficLightPosition: { x: 14, y: 12 } } : { frame: false }),
     icon: path.join(__dirname, 'build', 'icon.png'),
   });
-  if (IS_MAC) win.setWindowButtonVisibility(false);
+  toolbarStyle = getSetting('toolbar');
+  macWindowButtons();
 
   uiView = new WebContentsView({
     webPreferences: {
@@ -304,6 +313,8 @@ function createWindow() {
   win.on('focus', () => { if (Date.now() - syncRun.last > 15000) syncNow(); }); // catch up with other devices
   win.on('maximize', pushState);
   win.on('unmaximize', pushState);
+  win.on('enter-full-screen', pushState);
+  win.on('leave-full-screen', pushState);
   win.on('closed', () => { win = null; uiView = null; topView = null; topbar.shown = false; tabs.length = 0; stopCursorWatch(); });
   startCursorWatch();
   layout();
@@ -316,10 +327,18 @@ function homeUrl() {
 
 nativeTheme.on('updated', () => win?.setBackgroundColor(windowBackground()));
 
-function layout() {
+// Pages fill the window, below the toolbar when it's at the top.
+const pageTop = () => (dock.mode === 'top' ? TOOLBAR.height : 0);
+function layoutPages() {
   if (!win) return;
   const { width, height } = win.getContentBounds();
-  for (const t of tabs) t.view.setBounds({ x: 0, y: 0, width, height });
+  const y = pageTop();
+  for (const t of tabs) t.view.setBounds({ x: 0, y, width, height: Math.max(0, height - y) });
+}
+function layout() {
+  if (!win) return;
+  const { width } = win.getContentBounds();
+  layoutPages();
   if (dock.mode !== 'hidden') uiView.setBounds(dockRect(dock.boundsMode));
   if (dock.mode && dock.mode !== 'hidden') uiView.webContents.send('dock', { mode: dock.mode, room: panelRoom(dock.mode) });
   if (topbar.shown) topView?.setBounds({ x: 0, y: 0, width, height: TOPBAR.height });
@@ -373,9 +392,33 @@ function setTopBar(show) {
     pushTopBar();
   } else {
     pushTopBar(); // slides it out, then it's taken away so it doesn't catch clicks
-    if (IS_MAC) win.setWindowButtonVisibility(false);
+    if (IS_MAC && !topStyle()) win.setWindowButtonVisibility(false);
     topbar.hideTimer = setTimeout(() => { if (!topbar.shown) topView?.setVisible(false); }, 180);
   }
+}
+
+// On a Mac, the window's own buttons sit in the toolbar when it's at the top; with the dock,
+// they show only in the top bar.
+function macWindowButtons() {
+  if (!IS_MAC || !win) return;
+  const top = topStyle();
+  win.setWindowButtonVisibility(top || topbar.shown);
+  win.setWindowButtonPosition?.(top ? { x: 18, y: 19 } : { x: 14, y: 12 });
+}
+// Settings › Toolbar changed (here, or by sync): redraw in the new style.
+let toolbarStyle = null;
+function applyToolbarStyle() {
+  if (!win || !uiView) return;
+  const style = getSetting('toolbar');
+  if (style === toolbarStyle) return;
+  toolbarStyle = style;
+  if (style === 'top') setTopBar(false);
+  macWindowButtons();
+  dock.near = false;
+  dock.mode = null;
+  updateDock();
+  layout();
+  refreshStartPages();
 }
 
 // Called with the cursor's position in the window (see startCursorWatch).
@@ -411,6 +454,10 @@ const dock = {
 
 function dockRect(mode) {
   const { width: W, height: H } = win.getContentBounds();
+  if (mode === 'top') {
+    const below = Math.max(dock.panel, dock.finding ? TOOLBAR.findRoom : 0);
+    return { x: 0, y: 0, width: W, height: Math.min(H, TOOLBAR.height + below) };
+  }
   if (mode === 'rest') {
     return { x: Math.round((W - DOCK.restWidth) / 2), y: H - DOCK.restHeight, width: DOCK.restWidth, height: DOCK.restHeight };
   }
@@ -430,12 +477,14 @@ function dockRect(mode) {
 function panelRoom(mode) {
   if (!win) return 400;
   const { height: H } = win.getContentBounds();
+  if (mode === 'top') return Math.max(120, H - TOOLBAR.height - 24);
   if (mode === 'center') return Math.max(120, H - dockRect('center').y - DOCK.height - 24);
   return Math.max(120, H - DOCK.height - 24);
 }
 
 function desiredDockMode() {
   if (isPageFullscreen) return 'hidden';
+  if (topStyle()) return 'top';
   const tab = getTab();
   if (!tab) return 'rest';
   if (isNewTabPage(tab)) return 'center';
@@ -448,10 +497,15 @@ function desiredDockMode() {
 function updateDock() {
   if (!win || !uiView) return;
   const mode = desiredDockMode();
-  if (mode === dock.mode) return;
+  if (mode === dock.mode) {
+    // The toolbar stays put, but grows below itself for find.
+    if (mode === 'top' && !dock.anim && uiView.getBounds().height !== dockRect('top').height) setDockBounds('top');
+    return;
+  }
   const prev = dock.mode;
   dock.mode = mode;
   clearTimeout(dock.restTimer);
+  if (prev === 'top' || mode === 'top') layoutPages();
 
   if (mode === 'hidden') { uiView.setVisible(false); return; }
   uiView.setVisible(true);
@@ -682,7 +736,7 @@ function reloadAfterBlockingChange() {
   }, 100);
 }
 let pushStateTimer = null;
-function pushStateSoon() { if (!pushStateTimer) pushStateTimer = setTimeout(() => { pushStateTimer = null; pushState(); }, 300); }
+function pushStateSoon() { if (!pushStateTimer) pushStateTimer = setTimeout(() => { pushStateTimer = null; pushState(); pushPageMenu(); }, 300); }
 // What the page menu says about blocking on the current tab.
 function blockingForTab(wc) {
   let host = '';
@@ -691,30 +745,50 @@ function blockingForTab(wc) {
 }
 
 // The dock's menu (the button at the top of the library): things that have no button of their own.
-function showPageMenu() {
-  const wc = getTab()?.view.webContents;
-  const b = wc ? blockingForTab(wc) : { host: '' };
-  const site = b.host ? siteKey(b.host) : '';
-  dock.menuOpen = true;
-  updateDock();
-  Menu.buildFromTemplate([
-    { label: 'New Tab', accelerator: 'CmdOrCtrl+T', click: () => newTab() },
-    { label: 'New Private Window', accelerator: 'CmdOrCtrl+Shift+N', click: openPrivateWindow },
-    { type: 'separator' },
-    { label: 'Print…', accelerator: 'CmdOrCtrl+P', enabled: !!wc, click: () => printPage(wc) },
-    { label: 'Save as PDF…', accelerator: 'CmdOrCtrl+Shift+P', enabled: !!wc, click: () => savePageAsPdf(wc) },
-    { type: 'separator' },
-    ...(b.on ? [
-      {
-        label: site ? `Block Ads and Trackers on ${site}` : 'Block Ads and Trackers on This Site',
-        type: 'checkbox', checked: !!site && !b.allowed, enabled: !!site, click: () => setSiteBlocking(b.host, b.allowed),
-      },
-      ...(site && !b.allowed ? [{ label: `${b.count.toLocaleString()} blocked on this page`, enabled: false }] : []),
-    ] : [{ label: 'Ad and Tracker Blocking Is Off…', click: () => openSettings('privacy') }]),
-    { type: 'separator' },
-    ...(PRIVATE ? [] : [{ label: 'Check for Updates…', click: checkForUpdatesNow }]),
-    { label: PRIVATE ? 'Settings (Private Window)' : 'Settings', click: () => openSettings() },
-  ]).popup({ window: win, callback: () => { dock.menuOpen = false; updateDock(); } });
+// The dock's ⋯ menu. It's drawn in the dock (ui.js renders it as a panel above the capsule), so it
+// looks and moves like the rest of the dock; main.js sends what it shows and does what's chosen.
+let pageMenuOpen = false;
+function pageMenuData() {
+  const tab = getTab();
+  const wc = tab?.view.webContents;
+  const b = wc ? blockingForTab(wc) : { host: '', on: getSetting('adblock') === 'on', allowed: false, count: 0 };
+  return {
+    private: PRIVATE,
+    canPage: !!wc && !isNewTabPage(tab),
+    blocking: { on: b.on, site: b.host ? siteKey(b.host) : '', allowed: b.allowed, count: b.count },
+    update: PRIVATE ? null : updateState(),
+  };
+}
+function pushPageMenu(open = false) {
+  if (!uiView || (!pageMenuOpen && !open)) return;
+  uiView.webContents.send('page-menu', { ...pageMenuData(), open });
+}
+function openPageMenu({ check = false } = {}) {
+  if (!win || !uiView) return;
+  showWindow();
+  pageMenuOpen = true;
+  peekDock(); // with the dock: wake it, so the menu has somewhere to open
+  uiView.webContents.focus();
+  pushPageMenu(true);
+  if (check) updater?.check();
+}
+function pageMenuAction(name) {
+  const t = getTab();
+  const b = t ? blockingForTab(t.view.webContents) : null;
+  switch (name) {
+    case 'newTab': newTab(); break;
+    case 'private': openPrivateWindow(); break;
+    case 'print': printPage(); break;
+    case 'pdf': savePageAsPdf(); break;
+    case 'siteBlocking': if (b?.host) setSiteBlocking(b.host, b.allowed); break;
+    case 'blockingSettings': openSettings('privacy'); break;
+    case 'settings': openSettings(); break;
+    case 'updateCheck': updater?.check(); break;
+    case 'updateDownload': updater?.download(); break;
+    case 'updateRestart': updater?.restart(); break;
+    case 'updatePage': shell.openExternal(RELEASES_URL); break;
+  }
+  pushPageMenu();
 }
 
 // ---- Automatic updates (see updates.js) ------------------------------------------------
@@ -733,63 +807,16 @@ function setupUpdates() {
       feedUrl: testUpdateFeed(), // for testing updates against a local server
       fetch: (url, init) => net.fetch(url, init),
       auto: () => getSetting('autoUpdate') === 'on',
-      onState: (st) => { updateInfo = st; pushSettingsPage(); },
-      askRestart: async (version) => {
-        const { response } = await dialog.showMessageBox(win, {
-          type: 'info', buttons: ['Restart Now', 'Later'], defaultId: 0, cancelId: 1,
-          message: `Eclipse ${version} is ready`,
-          detail: IS_MAC ? 'Restart to finish updating. Your tabs will close.' : 'Restart now to update, or it will update the next time you quit. Your tabs will close.',
-        });
-        return response === 0;
-      },
+      onState: (st) => { updateInfo = st; pushSettingsPage(); pushPageMenu(); pushStateSoon(); },
+      // No dialog: the dock's menu buttons get a dot, and the menu offers Restart to Update. Otherwise
+      // it updates the next time you quit.
+      askRestart: async () => { peekDock(); return false; },
     });
   } catch (err) { console.error('Updates couldn’t start:', err.message); }
 }
-// Help › Check for Updates… (the app menu on a Mac, and the dock's menu): check now and say what happened.
+// Help › Check for Updates… (the Eclipse menu on a Mac): opens the dock's menu and checks there.
 const RELEASES_URL = `https://github.com/${UPDATE_REPO.owner}/${UPDATE_REPO.repo}/releases/latest`;
-let checkingNow = false;
-async function checkForUpdatesNow() {
-  if (checkingNow) return;
-  const box = (o) => dialog.showMessageBox(win, { type: 'info', buttons: ['OK'], defaultId: 0, ...o });
-  if (!updater) {
-    const why = updateState().why;
-    if (why === 'package') {
-      const { response } = await box({ buttons: ['Open Download Page', 'OK'], cancelId: 1, message: 'Check for updates with your system’s software updater',
-        detail: `This copy of Eclipse was installed from a .deb package, so it doesn’t update itself. You have ${app.getVersion()}; the newest version is on the download page.` });
-      if (response === 0) shell.openExternal(RELEASES_URL);
-    } else {
-      await box({ message: 'Updates aren’t available here', detail: why === 'dev' ? 'Only the installed app updates itself (not one started with npm start).' : 'Eclipse can’t update itself on this computer.' });
-    }
-    return;
-  }
-  let st = updater.state();
-  if (!['ready', 'downloading'].includes(st.status)) {
-    checkingNow = true;
-    try { await updater.check(); } finally { checkingNow = false; }
-    st = updater.state();
-  }
-  switch (st.status) {
-    case 'none':
-      return box({ message: 'Eclipse is up to date', detail: `You have the newest version, ${st.current}.` });
-    case 'available': {
-      const { response } = await box({ buttons: ['Download', 'Later'], cancelId: 1, message: `Eclipse ${st.version} is available`,
-        detail: `You have ${st.current}. Download it now? You’ll be asked to restart when it’s ready.` });
-      if (response === 0) updater.download();
-      return;
-    }
-    case 'downloading':
-      return box({ message: `Downloading Eclipse ${st.version}…`, detail: `You’ll be asked to restart when it’s ready. Settings › About shows its progress.` });
-    case 'ready': {
-      const { response } = await box({ buttons: ['Restart Now', 'Later'], cancelId: 1, message: `Eclipse ${st.version} is ready`, detail: 'Restart to finish updating. Your tabs will close.' });
-      if (response === 0) updater.restart();
-      return;
-    }
-    case 'error':
-      return box({ type: 'warning', message: 'Couldn’t check for updates', detail: `${st.error || 'Something went wrong.'}\n\nCheck your internet connection and try again.` });
-    default:
-      return box({ message: 'Couldn’t check for updates', detail: 'Try again in a moment.' });
-  }
-}
+function checkForUpdatesNow() { openPageMenu({ check: true }); }
 // ECLIPSE_UPDATE_TEST_URL: test updates from a server on this computer (only localhost is accepted).
 function testUpdateFeed() {
   try {
@@ -1099,7 +1126,7 @@ function activateExtension(id, rect) {
     extensionId: id,
     tabId: tab.view.webContents.id,
     anchorRect: { x: Math.round(v.x + r.x), y: Math.round(v.y + r.y), width: Math.round(r.width), height: Math.round(r.height) },
-    alignment: dock.mode === 'center' ? 'bottom' : 'top',
+    alignment: dock.mode === 'center' || dock.mode === 'top' ? 'bottom' : 'top',
   });
 }
 
@@ -1280,6 +1307,7 @@ function startCursorWatch() {
     const b = win.getContentBounds();
     const x = p.x - b.x;
     const y = p.y - b.y;
+    if (dock.mode === 'top') { dock.near = false; return; } // the toolbar is always there
     watchTopBar(x, y, b.width);
     const near = x >= 0 && x <= b.width && y <= b.height && y >= b.height - DOCK.nearY
       && Math.abs(x - b.width / 2) <= DOCK.nearX;
@@ -1532,6 +1560,8 @@ function pushState() {
     maximized: win.isMaximized(),
     profile: PRIVATE ? { name: 'Private', private: true } : profiles.length > 1 ? { name: currentProfile().name, color: currentProfile().color } : null,
     private: PRIVATE,
+    updateReady: !PRIVATE && updater?.state().status === 'ready',
+    fullscreen: win.isFullScreen(),
   });
   win.setTitle(windowTitle(active ? active.title || 'New Tab' : ''));
   if (topbar.shown) pushTopBar();
@@ -1731,7 +1761,7 @@ function startPageContent() {
       return { items, empty: path.length ? `The folder “${path.join(' › ')}” is empty. Choose another in Settings.` : 'Choose a bookmark folder for this page in Settings.' };
     }
     default:
-      return { items: bookmarks.filter((b) => !b.folder?.length).map(pick), empty: 'Bookmark a page with the star in the dock and it will appear here.' };
+      return { items: bookmarks.filter((b) => !b.folder?.length).map(pick), empty: 'Bookmark a page with the star next to its address and it will appear here.' };
   }
 }
 function refreshStartPages() {
@@ -1741,7 +1771,8 @@ function refreshStartPages() {
 }
 function showFavorites(wc) {
   const { items, empty } = startPageContent();
-  wc.executeJavaScript(`window.showFavorites && window.showFavorites(${JSON.stringify(items)}, ${JSON.stringify(empty)})`).catch(() => {});
+  // The page leaves room for the dock's search field in the middle, unless the toolbar is at the top.
+  wc.executeJavaScript(`document.documentElement.dataset.toolbar = ${JSON.stringify(getSetting('toolbar'))}; window.showFavorites && window.showFavorites(${JSON.stringify(items)}, ${JSON.stringify(empty)})`).catch(() => {});
 }
 
 function zoom(delta) {
@@ -1838,7 +1869,9 @@ ipcMain.on('ui', (event, action, arg) => {
     case 'extLoadUnpacked': loadUnpackedExtension(); break;
     case 'openSettings': openSettings(/^[a-z]+$/.test(String(arg)) ? String(arg) : ''); break;
     case 'profileMenu': showProfileMenu(); break;
-    case 'pageMenu': showPageMenu(); break;
+    case 'pageMenu': openPageMenu(); break;
+    case 'pageMenuClosed': pageMenuOpen = false; break;
+    case 'pageMenuAction': pageMenuAction(String(arg)); break;
     case 'winMaximize': if (win) { if (win.isMaximized()) win.unmaximize(); else win.maximize(); } break;
   }
 });
@@ -2155,7 +2188,9 @@ function buildMenu() {
 // ---- Settings (settings.json; the Settings page is ui/settings.html) ---------------
 // Each setting is stored with when it last changed, so sync can tell which change is newest.
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
-const SETTING_DEFAULTS = { searchEngine: SEARCH_ENGINE, homePage: HOME_PAGE, startShows: 'bookmarks', startFolder: '', savePasswords: 'on', adblock: 'on', adblockAllow: '[]', autoUpdate: 'on' };
+const SETTING_DEFAULTS = { searchEngine: SEARCH_ENGINE, homePage: HOME_PAGE, startShows: 'bookmarks', startFolder: '', savePasswords: 'on', adblock: 'on', adblockAllow: '[]', autoUpdate: 'on', toolbar: 'top' };
+// toolbar: 'top', a bar across the top of the window with the page below it; or 'dock', the
+// floating dock at the bottom that tucks away into a short line.
 // adblockAllow: sites where ad blocking is off, as JSON, e.g. '["example.com"]'.
 const parseHosts = (v) => { try { const a = JSON.parse(v); return Array.isArray(a) && a.length <= 5000 && a.every((h) => typeof h === 'string' && /^[a-z0-9.-]{1,253}$/i.test(h)) ? a : null; } catch { return null; } };
 // startFolder is a folder path as JSON, e.g. '["Work","Projects"]' (settings are stored as text).
@@ -2169,6 +2204,7 @@ const SETTING_VALID = {
   adblock: (v) => v === 'on' || v === 'off',
   adblockAllow: (v) => !!parseHosts(v),
   autoUpdate: (v) => v === 'on' || v === 'off',
+  toolbar: (v) => v === 'top' || v === 'dock',
 };
 let settings = {}; // name -> { value, modified }
 function loadSettings() {
@@ -2190,6 +2226,7 @@ function setSetting(name, value) {
   pushSettingsPage();
   if (name.startsWith('start')) refreshStartPages();
   if (name.startsWith('adblock')) reloadAfterBlockingChange();
+  if (name === 'toolbar') applyToolbarStyle();
   return true;
 }
 const searchUrl = () => SEARCH_ENGINES[getSetting('searchEngine')].url;
@@ -2207,6 +2244,7 @@ function openSettings(section = '') {
 function settingsPageState() {
   return {
     searchEngine: getSetting('searchEngine'),
+    toolbar: getSetting('toolbar'),
     homePage: getSetting('homePage'),
     startShows: getSetting('startShows'),
     startFolder: parseFolder(getSetting('startFolder')),
@@ -2691,7 +2729,7 @@ async function syncNow() {
 
     if (kinds.bookmarks && bookmarkKey(merged.bookmarks) !== bookmarkKey(bookmarks)) { bookmarks = merged.bookmarks; bookmarksChanged(); }
     if (kinds.history && historyKey(merged.history) !== historyKey(history)) { history = merged.history; saveHistorySoon(); }
-    if (kinds.settings && JSON.stringify(merged.settings) !== JSON.stringify(settings)) { settings = merged.settings; saveSettings(); pushSettingsPage(); refreshStartPages(); }
+    if (kinds.settings && JSON.stringify(merged.settings) !== JSON.stringify(settings)) { settings = merged.settings; saveSettings(); pushSettingsPage(); refreshStartPages(); applyToolbarStyle(); }
     if (kinds.extensions) applySyncedExtensions(merged.extensions, merged.extensionRemovals);
     if (kinds.passwords && pwStore.replaceFromSync(merged.passwords)) pushSettingsPage();
     syncState.bookmarkDeletions = merged.bookmarkDeletions ?? syncState.bookmarkDeletions;
@@ -2846,7 +2884,7 @@ app.on('second-instance', (_event, argv) => {
 app.whenReady().then(() => {
   if (!FIRST_INSTANCE) return; // this profile is already open; its window was brought forward
   Profiles.markRunning(app.getPath('userData'));
-  app.on('will-quit', () => Profiles.markStopped(app.getPath('userData')));
+  app.on('will-quit', () => { Profiles.markStopped(app.getPath('userData')); updater?.installOnQuit?.(); });
   if (PRIVATE) {
     // Delete everything the private window kept, once this instance has fully exited (Chromium still
     // writes its cache while shutting down). Anything left is deleted the next time Eclipse starts.

@@ -14,6 +14,10 @@ const thumbs = new Map(); // tab id -> snapshot (data URL)
 let downloads = [];
 let bookmarks = [];
 let extensions = [];
+const PLATFORM = new URLSearchParams(location.search).get('platform') || '';
+const IS_MAC = PLATFORM === 'darwin';
+document.body.classList.toggle('mac', IS_MAC);
+const topBar = () => document.body.dataset.mode === 'top';
 
 // ---- Small helpers ----
 function el(tag, cls, text) {
@@ -42,6 +46,15 @@ function siteName(url) {
     if (u.protocol === 'file:') return decodeURIComponent(u.pathname.split('/').pop() || u.pathname);
     return u.hostname.replace(/^www\./, '') || url;
   } catch { return url; }
+}
+// What follows the site in an address, as the toolbar at the top shows it: "/docs/page?q=1".
+function sitePath(url) {
+  try {
+    const u = new URL(url);
+    if (!/^https?:$/.test(u.protocol)) return '';
+    const rest = decodeURI(u.pathname + u.search + u.hash);
+    return rest === '/' ? '' : rest;
+  } catch { return ''; }
 }
 function bareUrl(url) { return String(url).replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, ''); }
 
@@ -103,6 +116,11 @@ $('winmin').onclick = () => send('winMinimize');
 $('winmax').onclick = () => send('winMaximize');
 $('dl').onclick = () => toggleLibrary('downloads');
 $('libsettings').onclick = () => { closePanel('library', { now: true }); send('pageMenu'); };
+$('menubtn').onmousedown = (e) => e.preventDefault();
+$('menubtn').onclick = () => {
+  if (document.activeElement === address) address.blur();
+  if (panel === 'pagemenu') closePanel('pagemenu'); else send('pageMenu');
+};
 $('bmimport').onclick = () => { closePanel('library', { now: true }); send('openSettings', 'bookmarks'); };
 // Pressing the button doesn't take focus from the address field, so the dock doesn't change
 // shape under the pointer; the click then leaves the field and opens the library.
@@ -117,12 +135,15 @@ let panelCloseTimer = null;
 function openPanel(kind) {
   clearTimeout(panelCloseTimer);
   const changed = panel !== kind;
+  if (changed && panel === 'pagemenu') send('pageMenuClosed');
   panel = kind;
   panelEl.dataset.kind = kind;
   if (kind === 'suggest') renderSuggest();
   if (kind === 'spread') { renderSpread(); if (changed) send('spreadOpen'); }
   if (kind === 'library') { renderLibrary(); if (changed) send('menuOpened'); }
+  if (kind === 'pagemenu') renderPageMenu();
   panelEl.hidden = false;
+  placePanel();
   syncMoreButton();
   address.setAttribute('aria-expanded', String(kind === 'suggest'));
   reportPanel();
@@ -130,6 +151,7 @@ function openPanel(kind) {
 }
 function closePanel(kind, { now = false } = {}) {
   if (!panel || (kind && panel !== kind)) return;
+  if (panel === 'pagemenu') send('pageMenuClosed');
   panel = null;
   address.setAttribute('aria-expanded', 'false');
   syncMoreButton();
@@ -144,8 +166,24 @@ function closePanel(kind, { now = false } = {}) {
 // Tell main.js how much room the panel needs (its height, the gap, and its shadow).
 function reportPanel() {
   if (panel) send('panel', Math.ceil(panelEl.offsetHeight) + 10 + 14);
+  placePanel();
 }
 new ResizeObserver(reportPanel).observe(panelEl);
+// With the toolbar at the top, a panel drops below what opened it: suggestions under the address
+// field, at its width; the others under their button, kept inside the window.
+function placePanel() {
+  if (!panel || !topBar()) { panelEl.style.removeProperty('--panel-x'); panelEl.style.removeProperty('--pw'); return; }
+  const anchor = { suggest: $('field'), spread: $('tabsgrp'), library: $('more'), pagemenu: $('menubtn') }[panel];
+  if (!anchor) return;
+  const r = anchor.getBoundingClientRect();
+  if (panel === 'suggest') panelEl.style.setProperty('--pw', `${Math.round(r.width)}px`);
+  else panelEl.style.removeProperty('--pw');
+  const w = panelEl.offsetWidth;
+  const want = panel === 'suggest' ? r.left : panel === 'spread' ? r.left + r.width / 2 - w / 2 : r.right - w;
+  const x = Math.max(8, Math.min(innerWidth - w - 8, Math.round(want)));
+  panelEl.style.setProperty('--panel-x', `${x}px`);
+}
+window.addEventListener('resize', () => placePanel());
 
 // ---- Address and suggestions ----
 let suggestion = { kind: 'search', items: [], query: '' };
@@ -507,6 +545,8 @@ const libTabs = ['bookmarks', 'downloads', 'extensions'];
 function syncMoreButton() {
   $('more').classList.toggle('open', panel === 'library');
   $('more').setAttribute('aria-expanded', String(panel === 'library'));
+  $('menubtn').classList.toggle('open', panel === 'pagemenu');
+  $('menubtn').setAttribute('aria-expanded', String(panel === 'pagemenu'));
 }
 function toggleLibrary(tab) {
   if (panel === 'library' && (!tab || tab === libTab)) { closePanel('library'); return; }
@@ -542,10 +582,13 @@ for (const t of libTabs) {
   };
 }
 // Like a popover: close when you click back into the page, or press Esc.
-window.addEventListener('blur', () => { if (panel === 'library' && !libHold) closePanel('library'); });
+window.addEventListener('blur', () => {
+  if (panel === 'library' && !libHold) closePanel('library');
+  if (panel === 'pagemenu') closePanel('pagemenu');
+});
 window.addEventListener('focus', () => { libHold = false; });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && panel === 'library') { e.preventDefault(); closePanel('library'); send('focusPage'); }
+  if (e.key === 'Escape' && (panel === 'library' || panel === 'pagemenu')) { e.preventDefault(); closePanel(panel); send('focusPage'); }
 });
 
 function emptyState(title, text) {
@@ -691,7 +734,7 @@ function renderBookmarks() {
   const q = bmSearch.value.trim().toLowerCase();
   if (!bookmarks.length && !bmPrompt) {
     bmFolder = [];
-    box.replaceChildren(emptyState('No bookmarks yet', 'Click the star in the dock to save the page you’re on, or import your bookmarks from another browser.'));
+    box.replaceChildren(emptyState('No bookmarks yet', 'Click the star next to the address to save the page you’re on, or import your bookmarks from another browser.'));
     return;
   }
   const rows = [];
@@ -762,7 +805,7 @@ function renderExtensions() {
     run.append(eic, meta);
     run.onclick = () => {
       // Tell main where the capsule is first, so the popup lines up with it, then close the menu.
-      const r = capsule.getBoundingClientRect();
+      const r = (topBar() ? $('more') : capsule).getBoundingClientRect();
       send('extActivate', { id: x.id, rect: { x: r.x, y: r.y, width: r.width, height: r.height } });
       closePanel('library', { now: true });
     };
@@ -786,6 +829,148 @@ function renderExtensions() {
   }));
 }
 
+// ---- The menu (•••) ----
+// main.js sends what it shows (and again whenever that changes while it's open); each choice goes
+// back to main.js by name. Updates show their progress here instead of in a dialog.
+let pageMenu = null;
+// A shortcut as each system writes it: ⇧⌘P on a Mac, Ctrl+Shift+P elsewhere.
+const kb = (key, shift = false) => (IS_MAC ? `${shift ? '⇧' : ''}⌘${key}` : `Ctrl+${shift ? 'Shift+' : ''}${key}`);
+const G = {
+  tab: '<svg class="g" viewBox="0 0 16 16"><path d="M8 4v8M4 8h8"/></svg>',
+  priv: '<svg class="g" viewBox="0 0 16 16"><path d="M2.5 7c0-.8.6-1.4 1.4-1.4h8.2c.8 0 1.4.6 1.4 1.4v.4c0 1.7-1.1 3-2.6 3-1 0-1.6-.7-2.1-1.5-.2-.4-.5-.6-.8-.6s-.6.2-.8.6c-.5.8-1.1 1.5-2.1 1.5-1.5 0-2.6-1.3-2.6-3z"/></svg>',
+  print: '<svg class="g" viewBox="0 0 16 16"><path d="M4.5 6V2.5h7V6M4.5 11.5h-2v-5.5h11v5.5h-2M4.5 9.5h7v4h-7z"/></svg>',
+  pdf: '<svg class="g" viewBox="0 0 16 16"><path d="M4 1.75h5.5l3 3v9.5H4zM9.5 1.75v3h3M8 7.5v4.5m-2-2 2 2 2-2"/></svg>',
+  shield: '<svg class="g" viewBox="0 0 16 16"><path d="M8 1.75 13 3.5v4c0 3.2-2.1 5.6-5 6.75C5.1 13.1 3 10.7 3 7.5v-4z"/></svg>',
+  update: '<svg class="g" viewBox="0 0 16 16"><path d="M12.5 8a4.5 4.5 0 1 1-1.4-3.25M12.5 3v2.75H9.75"/></svg>',
+  gear: '<svg class="g" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2"/><path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.6 3.6l1.05 1.05M11.35 11.35l1.05 1.05M3.6 12.4l1.05-1.05M11.35 4.65l1.05-1.05"/></svg>',
+};
+on('page-menu', (data) => {
+  pageMenu = data;
+  if (data.open) {
+    if (panel === 'pagemenu') renderPageMenu(); else openPanel('pagemenu');
+    requestAnimationFrame(() => $('pagemenu').querySelector('button:not(:disabled)')?.focus({ focusVisible: false }));
+  } else if (panel === 'pagemenu') renderPageMenu();
+});
+function menuAction(name, { keepOpen = false } = {}) {
+  if (!keepOpen) closePanel('pagemenu', { now: true });
+  send('pageMenuAction', name);
+}
+function menuItem(glyph, label, { kbd = '', sub = '', action, disabled = false, keepOpen = false } = {}) {
+  const b = el('button', 'mi');
+  b.role = 'menuitem';
+  b.disabled = disabled;
+  b.append(svg(glyph));
+  const l = el('span', 'l');
+  l.append(el('b', null, label));
+  if (sub) l.append(el('small', null, sub));
+  b.append(l);
+  if (kbd) b.append(el('kbd', null, kbd));
+  b.onclick = () => menuAction(action, { keepOpen });
+  return b;
+}
+// A row that says something, with a button of its own (blocking, updates).
+function menuStatus(glyph, label, sub, extra) {
+  const row = el('div', 'mi');
+  row.append(svg(glyph));
+  const l = el('span', 'l');
+  l.append(el('b', null, label));
+  if (sub) l.append(typeof sub === 'string' ? el('small', null, sub) : sub);
+  row.append(l);
+  if (extra) row.append(extra);
+  return row;
+}
+function actButton(text, action, { primary = false, keepOpen = true } = {}) {
+  const b = el('button', 'act' + (primary ? ' primary' : ''), text);
+  b.role = 'menuitem';
+  b.onclick = () => menuAction(action, { keepOpen });
+  return b;
+}
+function blockingRow(b) {
+  if (!b.on) {
+    return menuStatus(G.shield, 'Ad and tracker blocking is off', 'Turn it on in Settings.', actButton('Settings', 'blockingSettings', { keepOpen: false }));
+  }
+  const count = b.count ? `${b.count} blocked on this page` : 'Nothing blocked on this page';
+  if (!b.site) return menuStatus(G.shield, 'Blocking ads and trackers', 'On for every site.', null);
+  const sw = el('button', 'switch');
+  sw.role = 'menuitemcheckbox';
+  sw.setAttribute('aria-checked', String(!b.allowed));
+  sw.setAttribute('aria-label', `Block ads and trackers on ${b.site}`);
+  sw.title = b.allowed ? `Block on ${b.site}` : `Allow on ${b.site}`;
+  sw.onclick = () => {
+    pageMenu.blocking.allowed = !b.allowed; // show it at once; main.js confirms
+    renderPageMenu();
+    $('pagemenu').querySelector('.switch')?.focus();
+    menuAction('siteBlocking', { keepOpen: true });
+  };
+  return menuStatus(G.shield, `Block ads and trackers on ${b.site}`, b.allowed ? 'Allowed on this site. Turn on to block again.' : count, sw);
+}
+function updateRow(u) {
+  if (!u.available) {
+    const why = {
+      dev: ['Updates are off in this copy', 'It runs from the source code, so it doesn’t update itself.'],
+      package: ['Updates come with your package manager', 'Or download the newest version from the releases page.'],
+    }[u.why] || ['Updates are off', ''];
+    return menuStatus(G.update, why[0], why[1], u.why === 'package' ? actButton('Releases', 'updatePage', { keepOpen: false }) : null);
+  }
+  const v = u.version ? `Eclipse ${u.version}` : 'A new version';
+  switch (u.status) {
+    case 'checking': {
+      const row = menuStatus(G.update, 'Checking for updates…', `You have ${u.current}.`, null);
+      row.append(el('span', 'spin'));
+      return row;
+    }
+    case 'available': return menuStatus(G.update, `${v} is available`, `You have ${u.current}.`, actButton('Download', 'updateDownload', { primary: true }));
+    case 'downloading': {
+      const sub = el('span');
+      const meter = el('span', 'meter');
+      const fill = el('i');
+      fill.style.width = `${u.progress || 0}%`;
+      meter.append(fill);
+      sub.append(el('small', null, `Downloading… ${u.progress || 0}%`), meter);
+      sub.style.display = 'flex';
+      sub.style.flexDirection = 'column';
+      sub.style.gap = '4px';
+      return menuStatus(G.update, `Updating to ${u.version || 'a new version'}`, sub, null);
+    }
+    case 'ready': return menuStatus(G.update, `${v} is ready`, 'Restart to update, or it updates when you quit. Your tabs will close.', actButton('Restart', 'updateRestart', { primary: true, keepOpen: false }));
+    case 'error': return menuStatus(G.update, 'Couldn’t check for updates', u.error || '', actButton('Try again', 'updateCheck'));
+    default: {
+      const sub = u.status === 'none' ? `Eclipse ${u.current} is the newest version.` : `You have Eclipse ${u.current}.`;
+      return menuStatus(G.update, u.status === 'none' ? 'Eclipse is up to date' : 'Updates', sub, actButton('Check now', 'updateCheck'));
+    }
+  }
+}
+function renderPageMenu() {
+  const m = pageMenu;
+  const box = $('pagemenu');
+  if (!m) return;
+  const focused = document.activeElement && box.contains(document.activeElement)
+    ? [...box.querySelectorAll('button')].indexOf(document.activeElement) : -1;
+  const rows = [
+    menuItem(G.tab, 'New Tab', { kbd: kb('T'), action: 'newTab' }),
+    menuItem(G.priv, 'New Private Window', { kbd: kb('N', true), action: 'private' }),
+    el('div', 'sep'),
+    menuItem(G.print, 'Print…', { kbd: kb('P'), action: 'print', disabled: !m.canPage }),
+    menuItem(G.pdf, 'Save as PDF…', { kbd: kb('P', true), action: 'pdf', disabled: !m.canPage }),
+    el('div', 'sep'),
+    blockingRow(m.blocking),
+  ];
+  if (m.update) rows.push(updateRow(m.update));
+  rows.push(el('div', 'sep'), menuItem(G.gear, 'Settings', { kbd: kb(','), action: 'settings' }));
+  box.replaceChildren(...rows);
+  if (focused >= 0) box.querySelectorAll('button')[Math.min(focused, box.querySelectorAll('button').length - 1)]?.focus();
+}
+// Up and down move through the menu's buttons.
+$('pagemenu').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+  e.preventDefault();
+  const items = [...$('pagemenu').querySelectorAll('button:not(:disabled)')];
+  const i = items.indexOf(document.activeElement);
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+    : (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+  items[next]?.focus();
+});
+
 // ---- Dock mode and state ----
 on('focus-address', (o) => {
   if (o?.hold) addressHoldUntil = Date.now() + o.hold;
@@ -799,11 +984,13 @@ on('dock', ({ mode, room }) => {
   document.body.dataset.mode = mode;
   document.documentElement.style.setProperty('--room', `${room}px`);
   if (mode === 'rest' || mode === 'hidden') closePanel();
+  placePanel();
 });
 on('state', render);
 
-function showSite(text, { empty = false, preview = false, secure = false } = {}) {
+function showSite(text, { empty = false, preview = false, secure = false, path = '' } = {}) {
   host.textContent = text;
+  $('path').textContent = path;
   display.classList.toggle('empty', empty);
   display.classList.toggle('preview', preview);
   display.classList.toggle('secure', secure);
@@ -811,7 +998,7 @@ function showSite(text, { empty = false, preview = false, secure = false } = {})
 function showActiveSite() {
   const a = lastState?.active || {};
   const site = siteName(a.url);
-  showSite(site || 'Search or type an address', { empty: !site, secure: !!a.secure });
+  showSite(site || 'Search or type an address', { empty: !site, secure: !!a.secure, path: site ? sitePath(a.url) : '' });
 }
 
 function render(state) {
@@ -834,6 +1021,9 @@ function render(state) {
   $('star').classList.toggle('on', !!a.bookmarked);
   $('star').title = a.bookmarked ? 'Remove bookmark' : 'Bookmark this page';
   $('winmax').title = state.maximized ? 'Restore' : 'Maximize';
+  document.body.classList.toggle('fullscreen', !!state.fullscreen);
+  // An update is ready: a dot on the buttons that lead to the menu, which offers Restart.
+  for (const id of ['more', 'menubtn', 'libsettings']) $(id).classList.toggle('newsdot', !!state.updateReady && (id !== 'more' || !topBar()));
   const prof = state.profile;
   $('profile').hidden = !prof;
   // A private window looks different, so it's never mistaken for a normal one.

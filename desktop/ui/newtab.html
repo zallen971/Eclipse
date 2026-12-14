@@ -18,6 +18,8 @@
   body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); }
   /* The dock floats as the search field at 36% of the height; favorites sit just below it. */
   main { max-width: 720px; margin: 0 auto; padding: calc(36vh + 72px) 32px 64px; }
+  /* With the toolbar at the top, the address field is up there: the favorites move up. */
+  :root[data-toolbar="top"] main { padding-top: 16vh; }
 
   #favorites { display: flex; flex-wrap: wrap; justify-content: center; gap: 28px 12px; }
   #favorites a {
@@ -52,7 +54,7 @@
     <nav id="favorites" aria-label="Favorites"></nav>
     <p id="empty" hidden>
       <svg viewBox="0 0 16 16"><path d="m8 2.5 1.7 3.6 3.9.5-2.9 2.7.8 3.9L8 11.3l-3.5 1.9.8-3.9-2.9-2.7 3.9-.5z"/></svg>
-      <span id="emptytext">Bookmark a page with the star in the dock and it will appear here.</span>
+      <span id="emptytext">Bookmark a page with the star next to its address and it will appear here.</span>
     </p>
   </main>
   <script src="newtab.js"></script>

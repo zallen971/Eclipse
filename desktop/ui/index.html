@@ -13,6 +13,9 @@
     <div id="spread" aria-label="Open tabs"></div>
 
     <!-- The library: bookmarks, downloads and extensions, one tab each. -->
+    <!-- The menu (•••): page actions, ad blocking, updates, settings. -->
+    <div id="pagemenu" role="menu" aria-label="Menu"></div>
+
     <div id="library" aria-label="Library">
       <div class="libhead">
         <div id="libtabs" role="tablist" aria-label="Library">
@@ -20,7 +23,7 @@
           <button role="tab" id="lt-downloads" data-tab="downloads" aria-controls="lib-downloads">Downloads</button>
           <button role="tab" id="lt-extensions" data-tab="extensions" aria-controls="lib-extensions">Extensions</button>
         </div>
-        <button id="libsettings" class="icon" aria-label="Menu: print, private window, ad blocking, settings" title="Menu" aria-haspopup="menu">
+        <button id="libsettings" class="icon" aria-label="Menu: print, private window, ad blocking, updates, settings" title="Menu" aria-haspopup="menu">
           <svg viewBox="0 0 16 16"><circle cx="3.5" cy="8" r=".9" fill="currentColor"/><circle cx="8" cy="8" r=".9" fill="currentColor"/><circle cx="12.5" cy="8" r=".9" fill="currentColor"/></svg>
         </button>
       </div>
@@ -48,7 +51,9 @@
     </div>
   </div>
 
-  <!-- The floating dock. At rest it is a short line; awake, a capsule. -->
+  <!-- The toolbar: a floating dock (at rest a short line; awake, a capsule), or a bar across the
+       top of the window (Settings › Toolbar). Its groups (.grp) are areas of their own in the bar,
+       and leave no box of their own in the dock. -->
   <div id="capsule">
     <div id="winctl" aria-label="Window">
       <button id="winclose" aria-label="Close window" title="Close window">
@@ -59,6 +64,7 @@
       </button>
       <button id="winmax" aria-label="Maximize" title="Maximize">
         <svg viewBox="0 0 12 12"><path d="M6 3.5v5M3.5 6h5"/></svg>
+        <svg class="sq" viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7" rx="1"/></svg>
       </button>
     </div>
 
@@ -71,13 +77,14 @@
       </button>
     </div>
 
+    <div id="field" class="grp">
     <form id="addressform">
       <input id="address" type="text" spellcheck="false" autocomplete="off"
              role="combobox" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false"
              aria-label="Address and search" placeholder="Search or type an address">
       <div id="display" aria-hidden="true">
         <svg id="lock" viewBox="0 0 16 16"><rect x="4" y="7.5" width="8" height="5.5" rx="1.3"/><path d="M5.75 7.5V5.75a2.25 2.25 0 0 1 4.5 0V7.5"/></svg>
-        <span id="host"></span>
+        <span id="host"></span><span id="path"></span>
       </div>
     </form>
 
@@ -90,6 +97,9 @@
         <svg class="stop" viewBox="0 0 16 16"><path d="m5 5 6 6m0-6-6 6"/></svg>
       </button>
     </div>
+    </div>
+
+    <div id="tools" class="grp">
 
     <!-- Downloads: an arrow inside a ring that fills as files download. -->
     <button id="dl" class="icon" aria-label="Downloads" title="Downloads" hidden>
@@ -109,11 +119,20 @@
       <svg viewBox="0 0 16 16"><rect x="2.75" y="2.75" width="4.25" height="4.25" rx="1.2"/><rect x="9" y="2.75" width="4.25" height="4.25" rx="1.2"/><rect x="2.75" y="9" width="4.25" height="4.25" rx="1.2"/><rect x="9" y="9" width="4.25" height="4.25" rx="1.2"/></svg>
     </button>
 
+    <!-- The menu (•••). With the dock, it's at the top of the library instead. -->
+    <button id="menubtn" class="icon" aria-label="Menu: print, private window, ad blocking, updates, settings" title="Menu"
+            aria-haspopup="menu" aria-expanded="false">
+      <svg viewBox="0 0 16 16"><circle cx="3.5" cy="8" r=".9" fill="currentColor"/><circle cx="8" cy="8" r=".9" fill="currentColor"/><circle cx="12.5" cy="8" r=".9" fill="currentColor"/></svg>
+    </button>
+    </div>
+
+    <div id="tabsgrp" class="grp">
     <div id="dots" role="tablist" aria-label="Tabs"></div>
 
     <button id="newtab" class="icon" aria-label="New tab" title="New tab">
       <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></svg>
     </button>
+    </div>
 
     <!-- Find on page: replaces the capsule's contents while open. -->
     <form id="findbar">

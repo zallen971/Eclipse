@@ -34,6 +34,7 @@ function render() {
     engine.replaceChildren(...state.engines.map((e) => new Option(e.name, e.id)));
   }
   engine.value = state.searchEngine;
+  $('toolbar').value = state.toolbar;
   const custom = state.homePage !== 'newtab';
   if (document.activeElement !== $('homeurl') && !$('home-url').matches(':focus')) {
     $('home-newtab').checked = !custom;
@@ -138,6 +139,7 @@ $('makedefault').onclick = async () => {
 // Check again when you come back from the system's dialog or Settings.
 window.addEventListener('focus', () => renderDefaultBrowser());
 renderDefaultBrowser();
+$('toolbar').onchange = () => api.call('set', { name: 'toolbar', value: $('toolbar').value });
 $('engine').onchange = () => api.call('set', { name: 'searchEngine', value: $('engine').value });
 $('home-newtab').onchange = () => { $('homeerr').hidden = true; api.call('set', { name: 'homePage', value: 'newtab' }); };
 $('home-url').onchange = () => $('homeurl').focus();

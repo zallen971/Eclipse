@@ -121,11 +121,12 @@ function createUpdater(o) {
     offerRestart();
   }
 
-  // Replace this app with the one in the .dmg, after we quit, then open it.
-  function macInstall() {
+  // Replace this app with the one in the .dmg, after we quit, then open it (reopen: false when
+  // the app is quitting anyway: the next start is the new version).
+  function macInstall({ reopen = true } = {}) {
     const bundle = o.bundle || path.resolve(process.execPath, '..', '..', '..'); // …/Eclipse.app
     const canReplace = bundle.endsWith('.app') && (() => { try { fs.accessSync(path.dirname(bundle), fs.constants.W_OK); return true; } catch { return false; } })();
-    if (!canReplace) { require('electron').shell.openPath(macDmg); o.app.quit(); return; }
+    if (!canReplace) { if (reopen) { require('electron').shell.openPath(macDmg); o.app.quit(); } return; }
     const script = path.join(os.tmpdir(), `eclipse-update-${process.pid}.sh`);
     fs.writeFileSync(script, [
       '#!/bin/sh',
@@ -142,12 +143,19 @@ function createUpdater(o) {
       '  hdiutil detach "$MNT" >/dev/null 2>&1',
       'fi',
       'rmdir "$MNT" 2>/dev/null',
-      'open "$2"',
+      ...(reopen ? ['open "$2"'] : []),
       'rm -f "$0"',
       '',
     ].join('\n'), { mode: 0o755 });
     spawn('/bin/sh', [script, macDmg, bundle], { detached: true, stdio: 'ignore', env: o.env || process.env }).unref();
-    o.app.quit();
+    installed = true;
+    if (reopen) o.app.quit();
+  }
+  let installed = false;
+  // Quitting with an update downloaded installs it, as electron-updater does on Windows and Linux.
+  function installOnQuit() {
+    if (eu || installed || state.status !== 'ready' || !macDmg) return;
+    try { macInstall({ reopen: false }); } catch { /* it updates from the menu next time */ }
   }
 
   async function check({ download = o.auto() } = {}) {
@@ -171,7 +179,7 @@ function createUpdater(o) {
   setTimeout(() => check(), o.firstCheck ?? 30e3);
   setInterval(() => check(), CHECK_EVERY);
 
-  return { check: () => check(), download, restart, state: () => ({ ...state }) };
+  return { check: () => check(), download, restart, installOnQuit, state: () => ({ ...state }) };
 }
 
 module.exports = { createUpdater, newer, macAsset };

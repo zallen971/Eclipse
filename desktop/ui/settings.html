@@ -91,6 +91,13 @@
         <button class="primary" id="makedefault" hidden>Make default</button>
       </div>
       <div class="row">
+        <div class="label"><b id="toolbar-label">Toolbar</b><small>Where the address bar, tabs and menu are.</small></div>
+        <select id="toolbar" aria-labelledby="toolbar-label">
+          <option value="top">At the top</option>
+          <option value="dock">Floating dock at the bottom</option>
+        </select>
+      </div>
+      <div class="row">
         <div class="label"><b id="engine-label">Search engine</b><small>Used when you type something that isn’t a web address.</small></div>
         <select id="engine" aria-labelledby="engine-label"></select>
       </div>
@@ -141,7 +148,7 @@
   <section id="privacy" aria-labelledby="h-privacy">
     <h2 id="h-privacy">Privacy</h2>
     <div class="group">
-      <label class="check"><input type="checkbox" id="adblock"><span class="label"><b>Block ads and trackers</b><small id="adblock-note">Stops ads and the scripts that follow you from site to site, using the EasyList, EasyPrivacy and uBlock Origin lists. If a site doesn’t work right, turn blocking off for it in the dock’s menu (•••).</small></span></label>
+      <label class="check"><input type="checkbox" id="adblock"><span class="label"><b>Block ads and trackers</b><small id="adblock-note">Stops ads and the scripts that follow you from site to site, using the EasyList, EasyPrivacy and uBlock Origin lists. If a site doesn’t work right, turn blocking off for it in the menu (•••).</small></span></label>
     </div>
     <div id="allowblock" hidden>
       <div class="hint" style="margin:18px 4px 8px">Blocking is off for</div>
