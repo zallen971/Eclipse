@@ -13,8 +13,9 @@ const path = require('path');
 async function find({ platform = process.platform, home = os.homedir(), env = process.env, exists = isDir, list = listDir, read = readText } = {}) {
   const p = platform === 'win32' ? path.win32 : path.posix;
   const candidates = [];
-  const add = (id, service, folder, account) => {
-    if (folder && !candidates.some((f) => f.folder === folder)) candidates.push({ id, name: account ? `${service} (${account})` : service, folder });
+  // known: the service's own app is known to have made it (no need to check, see below).
+  const add = (id, service, folder, account, known = false) => {
+    if (folder && !candidates.some((f) => f.folder === folder)) candidates.push({ id, name: account ? `${service} (${account})` : service, folder, known });
   };
   // Folders in ~/Library/CloudStorage (Mac), e.g. "GoogleDrive-name@example.com", "OneDrive-Personal".
   const cloudStorage = (prefix) => {
@@ -26,7 +27,7 @@ async function find({ platform = process.platform, home = os.homedir(), env = pr
   // Google Drive for desktop.
   if (platform === 'darwin') {
     const drives = cloudStorage('GoogleDrive');
-    for (const d of drives) add('google', 'Google Drive', p.join(d.dir, 'My Drive'), drives.length > 1 ? d.account : '');
+    for (const d of drives) add('google', 'Google Drive', p.join(d.dir, 'My Drive'), drives.length > 1 ? d.account : '', true);
     add('google', 'Google Drive', '/Volumes/GoogleDrive/My Drive');
     add('google', 'Google Drive', p.join(home, 'Google Drive')); // the older Backup and Sync app
   } else if (platform === 'win32') {
@@ -48,7 +49,11 @@ async function find({ platform = process.platform, home = os.homedir(), env = pr
     }
   } else if (platform === 'darwin') {
     const drives = cloudStorage('OneDrive');
-    for (const d of drives) add('onedrive', 'OneDrive', d.dir, drives.length > 1 ? d.account : '');
+    for (const d of drives) add('onedrive', 'OneDrive', d.dir, drives.length > 1 ? d.account : '', true);
+    // Older versions of the OneDrive app: ~/OneDrive, or ~/OneDrive - <organization>.
+    for (const n of list(home).filter((x) => x === 'OneDrive' || x.startsWith('OneDrive - '))) {
+      add('onedrive', 'OneDrive', p.join(home, n), n.slice('OneDrive - '.length));
+    }
   }
 
   // Dropbox: its app says where its folders are.
@@ -61,18 +66,26 @@ async function find({ platform = process.platform, home = os.homedir(), env = pr
     if (info?.personal?.path) add('dropbox', 'Dropbox', info.personal.path, info.business?.path ? 'Personal' : '');
     if (info?.business?.path) add('dropbox', 'Dropbox', info.business.path, info.personal?.path ? 'Business' : '');
   }
-  if (platform === 'darwin') for (const d of cloudStorage('Dropbox')) add('dropbox', 'Dropbox', d.dir, d.account);
+  if (platform === 'darwin') for (const d of cloudStorage('Dropbox')) add('dropbox', 'Dropbox', d.dir, d.account, true);
   add('dropbox', 'Dropbox', p.join(home, 'Dropbox'));
 
-  // Check them all at once, and give up on any that doesn't answer quickly (a disconnected network
-  // drive can take a long time to say it isn't there).
+  // Check the others all at once, and give up on any that doesn't answer quickly (a disconnected
+  // network drive can take a long time to say it isn't there). Folders in ~/Library/CloudStorage
+  // aren't checked: there the service's app made the folder, and looking inside can wait on a
+  // macOS permission prompt or on the app starting up, which would hide them.
   const timeout = new Promise((resolve) => { setTimeout(resolve, 1500, false); });
-  const there = await Promise.all(candidates.map((c) => Promise.race([Promise.resolve(exists(c.folder)).catch(() => false), timeout])));
-  return candidates.filter((_, i) => there[i] === true);
+  const there = await Promise.all(candidates.map((c) => c.known || Promise.race([Promise.resolve(exists(c.folder)).catch(() => false), timeout])));
+  return candidates.filter((_, i) => there[i] === true).map(({ known, ...c }) => c);
+}
+
+// Where the folder picker opens on a Mac: the cloud services' folders, if there are any.
+function pickerStart({ platform = process.platform, home = os.homedir() } = {}) {
+  const dir = path.join(home, 'Library', 'CloudStorage');
+  return platform === 'darwin' && listDir(dir).length ? dir : undefined;
 }
 
 async function isDir(dir) { try { return (await fs.promises.stat(dir)).isDirectory(); } catch { return false; } }
 function listDir(dir) { try { return fs.readdirSync(dir); } catch { return []; } }
 function readText(file) { return fs.readFileSync(file, 'utf8'); }
 
-module.exports = { find };
+module.exports = { find, pickerStart };

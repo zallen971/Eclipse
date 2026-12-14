@@ -139,11 +139,32 @@ $('clear').onclick = async () => {
 // ---- Sync ----
 function renderSync() {
   const s = state.sync;
+  // Each profile has its own sync: say which one this is when there's more than one.
+  const me = state.profiles.list.find((p) => p.id === state.profiles.current);
+  const many = state.profiles.list.length > 1;
+  $('h-sync').textContent = many && me ? `Sync for ${me.name}` : 'Sync';
+  $('sync-profile-note').hidden = !many;
   $('sync-off').hidden = s.on || !!setup;
   $('sync-setup').hidden = s.on || !setup;
   $('sync-on').hidden = !s.on;
   if (!s.on && setup) {
     $('setup-folder').textContent = setup.folder;
+    // Which sync in the folder this profile joins: the syncs already there, and a new one of its own.
+    const choices = setup.groups.map((g) => ({
+      value: g.dirName,
+      text: `${g.label} — ${g.devices} device${g.devices === 1 ? '' : 's'}${g.usedBy ? ` (your ${g.usedBy} profile here)` : ''}`,
+    }));
+    if (!setup.groups.some((g) => g.dirName === setup.own)) choices.push({ value: setup.own, text: `New sync for this profile (“${setup.ownLabel}”)` });
+    $('setup-grouprow').hidden = choices.length < 2;
+    const sel = $('setup-group');
+    if (sel.dataset.folder !== setup.folder) {
+      sel.replaceChildren(...choices.map((c) => new Option(c.text, c.value)));
+      sel.dataset.folder = setup.folder;
+    }
+    sel.value = setup.dirName;
+    const group = setup.groups.find((g) => g.dirName === setup.dirName);
+    setup.existing = !!group;
+    if (!setup.busy && !setup.error && group?.problem) setup.error = PROBLEMS[group.problem];
     $('setup-join-text').hidden = !setup.existing;
     $('setup-new-text').hidden = setup.existing;
     $('pass2').hidden = setup.existing;
@@ -151,13 +172,14 @@ function renderSync() {
     $('setup-go').textContent = setup.existing ? 'Join' : 'Start syncing';
     $('setup-error').hidden = !setup.error;
     $('setup-error').textContent = setup.error || '';
-    for (const id of ['setup-go', 'setup-change', 'setup-cancel', 'pass1', 'pass2']) $(id).disabled = !!setup.busy;
+    for (const id of ['setup-go', 'setup-change', 'setup-cancel', 'pass1', 'pass2', 'setup-group']) $(id).disabled = !!setup.busy;
     $('setup-status').textContent = setup.busy ? 'Setting up… this takes a moment.' : '';
   }
   if (!s.on && !setup && cloudPlaces === null) findCloudPlaces();
   if (s.on) {
     setup = null;
     $('sync-folder').textContent = s.folder;
+    $('sync-group').textContent = s.dirName;
     $('sync-status').textContent = s.busy ? 'Syncing…' : s.error ? 'Sync isn’t working' : `Synced ${timeAgo(s.last)}`;
     $('sync-status').className = s.error && !s.busy ? 'error' : '';
     $('sync-detail').textContent = s.error || 'Checks for changes every minute, and whenever you come back to the browser.';
@@ -211,14 +233,23 @@ async function findCloudPlaces() {
   $('cloudplaces').replaceChildren(...buttons, $('setup'));
 }
 
+const PROBLEMS = {
+  unsupported: 'This sync was set up by a newer version of the browser. Update the browser, or choose another.',
+  unreadable: 'This sync’s data can’t be read. It may still be downloading. Try again in a moment.',
+};
+// The sync this profile joins in a folder: its own if it's there; else one no other profile here
+// uses (likely this profile on your other computer, under another name); else a new one.
+function defaultGroup(r) {
+  if (r.groups.some((g) => g.dirName === r.own)) return r.own;
+  const free = r.groups.filter((g) => !g.usedBy);
+  return free.length === 1 ? free[0].dirName : r.own;
+}
 async function chooseFolder(place) {
+  $('places-error').hidden = true;
   const r = await api.call(typeof place === 'string' ? 'syncUse' : 'syncChoose', place);
   if (!r) return;
-  if (r.problem) {
-    setup = { folder: r.folder, existing: true, error: r.problem === 'unsupported'
-      ? 'This folder has sync data from a newer version of the browser. Update the browser, or choose another folder.'
-      : 'The sync data in this folder can’t be read. It may still be downloading. Try again in a moment.' };
-  } else setup = { folder: r.folder, existing: r.existing, error: null };
+  if (r.error) { $('places-error').textContent = r.error; $('places-error').hidden = false; return; }
+  setup = { ...r, dirName: defaultGroup(r), error: null };
   $('pass1').value = '';
   $('pass2').value = '';
   renderSync();
@@ -227,6 +258,7 @@ async function chooseFolder(place) {
 $('setup').onclick = () => chooseFolder();
 $('setup-change').onclick = () => chooseFolder();
 $('setup-cancel').onclick = () => { setup = null; renderSync(); };
+$('setup-group').onchange = () => { setup.dirName = $('setup-group').value; setup.error = null; $('pass2').value = ''; renderSync(); };
 async function startSync() {
   if (!setup || setup.busy) return;
   const p = $('pass1').value;
@@ -235,7 +267,7 @@ async function startSync() {
   setup.busy = true;
   setup.error = null;
   renderSync();
-  const r = await api.call('syncStart', { folder: setup.folder, passphrase: p }).catch((e) => ({ error: e.message }));
+  const r = await api.call('syncStart', { folder: setup.folder, passphrase: p, dirName: setup.dirName }).catch((e) => ({ error: e.message }));
   if (r?.ok) { $('pass1').value = ''; $('pass2').value = ''; setup = null; state = await api.call('get'); render(); return; }
   setup.busy = false;
   setup.error = r?.error || 'Couldn’t set up sync.';
@@ -346,9 +378,10 @@ function renderProfiles() {
       const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = 'This window'; b.append(tag);
     }
     label.append(b);
-    if (p.id !== ps.current && p.open) {
-      const small = document.createElement('small'); small.textContent = 'Open in another window'; label.append(small);
-    }
+    const notes = [];
+    if (p.id !== ps.current && p.open) notes.push('Open in another window');
+    if (many) notes.push(p.sync ? `Syncs through ${p.sync.place}${p.sync.group !== p.name ? ` as “${p.sync.group}”` : ''}` : 'Not syncing');
+    if (notes.length) { const small = document.createElement('small'); small.textContent = notes.join(' · '); label.append(small); }
     row.append(label);
     const button = (text, onclick, cls) => {
       const el = document.createElement('button'); el.textContent = text; el.onclick = onclick; if (cls) el.className = cls; return el;
@@ -363,13 +396,6 @@ function renderProfiles() {
     }
     return row;
   }));
-  // Sync works per profile; say which one this page is about.
-  const me = ps.list.find((p) => p.id === ps.current);
-  $('sync-profile').hidden = !many;
-  if (many && me) {
-    $('sync-profile').textContent = `Sync here is for the profile “${me.name}”; each profile syncs on its own. `
-      + `Its files go in a folder named “${state.sync.dirName}” inside the folder you pick.`;
-  }
 }
 async function addProfile() {
   const r = await api.call('profileAdd', { name: $('newprofile').value });

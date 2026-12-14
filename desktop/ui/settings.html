@@ -194,12 +194,14 @@
 
   <section id="sync" aria-labelledby="h-sync">
     <h2 id="h-sync">Sync</h2>
+    <div class="hint" id="sync-profile-note" style="margin:-4px 4px 10px" hidden>Each profile syncs on its own, with its own folder and passphrase. Set it up in each profile’s window.</div>
     <div class="group" id="sync-off">
       <div class="row stack">
         <div class="label"><b>Your bookmarks, history and settings on all your devices</b>
           <small>Sync works through a folder that iCloud Drive, OneDrive, Dropbox or Google Drive already keeps the same on your devices.
           Everything in it is encrypted with a passphrase only you know, so the cloud service can’t read it.</small></div>
         <div class="actions" id="cloudplaces"><button class="primary" id="setup">Set up sync…</button></div>
+        <div class="error" id="places-error" role="alert" hidden></div>
       </div>
     </div>
 
@@ -207,6 +209,10 @@
       <div class="row">
         <div class="label"><b>Folder</b><span class="path" id="setup-folder"></span></div>
         <button id="setup-change">Change…</button>
+      </div>
+      <div class="row stack" id="setup-grouprow" hidden>
+        <div class="label"><b id="setup-group-label">Sync with</b><small>This folder has syncs from other profiles. Pick the one this profile should join (its name may differ on your other computer), or start a new one.</small></div>
+        <select id="setup-group" aria-labelledby="setup-group-label"></select>
       </div>
       <div class="row stack">
         <div class="label" id="setup-join-text"><b>Join your other devices</b><small>This folder already has synced data. Enter the passphrase you chose when you set it up.</small></div>
@@ -229,7 +235,7 @@
           <button id="syncnow">Sync now</button>
         </div>
         <div class="row">
-          <div class="label"><b>Folder</b><span class="path" id="sync-folder"></span></div>
+          <div class="label"><b>Folder</b><span class="path" id="sync-folder"></span><small>In it, this profile’s data is in “<span id="sync-group"></span>”.</small></div>
           <button id="showfolder">Show</button>
         </div>
       </div>
@@ -252,7 +258,6 @@
         </span>
       </div>
     </div>
-    <div class="hint" id="sync-profile" hidden></div>
   </section>
 
   <section id="about" aria-labelledby="h-about">

@@ -1618,8 +1618,28 @@ function profilesPageState() {
   return {
     current: PROFILE,
     colors: Profiles.COLORS,
-    list: profiles.map((p) => ({ ...p, first: p.id === Profiles.DEFAULT_ID, open: p.id === PROFILE || Profiles.isRunning(PROFILE_BASE, p.id) })),
+    list: profiles.map((p) => ({
+      ...p, first: p.id === Profiles.DEFAULT_ID, open: p.id === PROFILE || Profiles.isRunning(PROFILE_BASE, p.id),
+      sync: profileSyncSummary(p.id),
+    })),
   };
+}
+// Where a profile on this computer syncs (each profile has its own sync): null if it doesn't.
+function profileSync(id) {
+  if (id === PROFILE) return syncState.folder ? { folder: syncState.folder, dirName: Sync.folderName() } : null;
+  try {
+    const st = JSON.parse(fs.readFileSync(path.join(Profiles.dirFor(PROFILE_BASE, id), 'sync.json'), 'utf8'));
+    return st.folder ? { folder: st.folder, dirName: st.dirName || Profiles.syncFolderName(PROFILE_BASE, id, Sync.FOLDER_NAME) } : null;
+  } catch { return null; }
+}
+function profileSyncSummary(id) {
+  const s = profileSync(id);
+  return s ? { folder: s.folder, place: path.basename(s.folder), group: syncGroupLabel(s.dirName) } : null;
+}
+// "Eclipse Sync" -> "Main"; "Eclipse Sync (Work)" -> "Work".
+function syncGroupLabel(dirName) {
+  const m = /^Eclipse Sync \((.+)\)$/.exec(dirName || '');
+  return m ? m[1] : 'Main';
 }
 function addProfile(name) {
   const r = Profiles.add(PROFILE_BASE, name);
@@ -2178,6 +2198,7 @@ async function chooseSyncFolder() {
   const r = await dialog.showOpenDialog(win, {
     title: 'Choose a folder to sync through',
     message: 'Pick a folder inside iCloud Drive, OneDrive, Dropbox or Google Drive.',
+    defaultPath: CloudFolders.pickerStart(),
     properties: ['openDirectory', 'createDirectory'],
   });
   if (r.canceled || !r.filePaths[0]) return null;
@@ -2186,27 +2207,74 @@ async function chooseSyncFolder() {
 // A cloud folder found on this computer (see cloudfolders.js), picked in Settings with one click.
 async function useCloudFolder(folder) {
   const places = await CloudFolders.find();
-  return places.some((p) => p.folder === folder) ? syncFolderInfo(folder) : null;
+  const place = places.find((p) => p.folder === folder);
+  if (!place) return null;
+  // The first look inside can wait for the person to answer a macOS permission prompt, or for the
+  // service's app to start; do it without holding up the browser.
+  try {
+    await fs.promises.readdir(folder);
+  } catch (err) {
+    return {
+      error: err.code === 'ENOENT'
+        ? `Couldn’t find the ${place.name} folder. Is ${place.name.replace(/ \(.*\)$/, '')} signed in? You can also choose a folder yourself.`
+        : `Eclipse wasn’t allowed to open ${place.name}. ${IS_MAC ? 'If macOS asked, choose Allow, then try again; or choose a folder yourself.' : 'Try choosing the folder yourself.'}`,
+    };
+  }
+  return syncFolderInfo(folder);
 }
+// What's in a folder you picked for sync: the syncs already there (one per synced profile), so
+// you can pick which one this profile joins; by default its own.
 function syncFolderInfo(folder) {
   useSyncFolderName();
-  const k = Sync.readKeyFile(folder);
-  return { folder, existing: !!k && !k.unsupported && !k.unreadable, problem: k?.unsupported ? 'unsupported' : k?.unreadable ? 'unreadable' : null };
+  const own = Sync.folderName();
+  const groups = syncGroupsIn(folder);
+  const ownGroup = groups.find((g) => g.dirName === own);
+  return {
+    folder, own, ownLabel: syncGroupLabel(own), profileName: profiles.find((p) => p.id === PROFILE)?.name || '',
+    groups, existing: !!ownGroup, problem: ownGroup?.problem || null,
+  };
 }
-async function startSyncIn({ folder, passphrase }) {
+function syncGroupsIn(folder) {
+  let names = [];
+  try { names = fs.readdirSync(folder, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name); } catch { /* not readable */ }
+  const others = profiles.filter((p) => p.id !== PROFILE).map((p) => ({ p, s: profileSync(p.id) })).filter((x) => x.s?.folder === folder);
+  const out = [];
+  for (const dirName of names.filter(isSyncDirName).sort()) {
+    const dir = path.join(folder, dirName);
+    let k = null;
+    try { k = JSON.parse(fs.readFileSync(path.join(dir, 'key.json'), 'utf8')); } catch (err) { if (err.code === 'ENOENT') continue; k = { unreadable: true }; }
+    let devices = 0;
+    try { devices = fs.readdirSync(dir).filter((n) => n.endsWith('.sync')).length; } catch { /* still there next time */ }
+    out.push({
+      dirName, label: syncGroupLabel(dirName), devices,
+      usedBy: others.find((x) => x.s.dirName === dirName)?.p.name || null, // another profile on this computer
+      problem: k.unreadable ? 'unreadable' : (k.v !== 1 || k.kdf !== 'pbkdf2-sha256') ? 'unsupported' : null,
+    });
+  }
+  return out;
+}
+const isSyncDirName = (n) => n === Sync.FOLDER_NAME || (n.startsWith(`${Sync.FOLDER_NAME} (`) && n.endsWith(')') && !/[\\/]/.test(n));
+async function startSyncIn({ folder, passphrase, dirName }) {
   if (!folder || !fs.existsSync(folder)) return { error: 'That folder is no longer there.' };
   if (String(passphrase || '').length < 8) return { error: 'Use a passphrase of at least 8 characters.' };
   useSyncFolderName();
+  // Join another sync in the folder (e.g. a profile with another name on your other computer),
+  // or this profile's own.
+  if (dirName && dirName !== Sync.folderName()) {
+    if (!isSyncDirName(String(dirName)) || !syncGroupsIn(folder).some((g) => g.dirName === dirName)) return { error: 'That sync is no longer in this folder.' };
+    Sync.useFolderName(dirName);
+  }
   const existing = Sync.readKeyFile(folder);
   let key;
   try {
     if (existing && !existing.unsupported && !existing.unreadable) {
       key = await Sync.joinSync(folder, passphrase);
-      if (!key) return { error: 'That passphrase doesn’t match the one used on your other devices.' };
+      if (!key) { useSyncFolderName(); return { error: 'That passphrase doesn’t match the one used on your other devices.' }; }
     } else if (existing) {
+      useSyncFolderName();
       return { error: 'The sync data in this folder can’t be read by this version of the browser.' };
     } else key = await Sync.createSync(folder, passphrase);
-  } catch (err) { return { error: `Couldn’t set up sync: ${err.message}` }; }
+  } catch (err) { useSyncFolderName(); return { error: `Couldn’t set up sync: ${err.message}` }; }
   syncState.folder = folder;
   syncState.dirName = Sync.folderName();
   storeKey(key);

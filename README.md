@@ -98,9 +98,12 @@ same. Your existing data is the first profile, "Personal" (rename it if you like
 another profile deletes its data on that computer, after asking, and only while its window is closed. Under the
 hood each profile runs as its own instance of the app with its own data folder (`Profiles/<id>` inside the app's
 data folder), so nothing leaks between them; on a Mac each open profile shows its own icon in the Dock. Each
-profile sets up sync on its own: the first profile syncs in `Eclipse Sync`, others in `Eclipse Sync (<name>)`, so
-two profiles can use the same cloud folder without mixing. The iOS app has no profiles; it syncs with whichever
-profile uses `Eclipse Sync` (the first one). Code: `desktop/profiles.js`.
+profile has its own sync (its own folder, passphrase and devices), set up in that profile's window; Settings ›
+Sync says which profile it's for, and Settings › Profiles shows where each one syncs. By default the first profile
+syncs in `Eclipse Sync` and others in `Eclipse Sync (<name>)`, so two profiles can share a cloud folder without
+mixing. When a folder already has syncs in it, setup offers **Sync with**: join one of them (say, this computer's
+"Work" profile with the other computer's first profile, whatever their names) or start a new one. The iOS app has
+no profiles; it syncs with whichever profile uses `Eclipse Sync` (the first one). Code: `desktop/profiles.js`.
 
 **Passwords.** When you sign in to a site, Eclipse offers to save the password (or update it, if it changed),
 and fills it in the next time you click into that site's sign-in form; with several saved for one site, a menu asks
@@ -122,7 +125,9 @@ it has, so you can see data arriving. Device files are written in place rather t
 missing, damaged or out of date. Set it up in Settings › Sync with the same folder and
 passphrase on each device. On a computer, Settings › Sync finds the folders of Google Drive (the Google Drive for
 desktop app), iCloud Drive, OneDrive and Dropbox and offers each as a one-click **Use Google Drive** button (or
-**Choose a folder…** for any other). iPhone and Windows can only share iCloud Drive if iCloud for Windows is installed;
+**Choose a folder…** for any other, which on a Mac opens where those services keep their folders). On a Mac,
+Google Drive, OneDrive and Dropbox live in `~/Library/CloudStorage`; they're offered without looking inside first,
+because that can wait on a macOS permission prompt. If macOS asks whether Eclipse may access them, choose Allow. iPhone and Windows can only share iCloud Drive if iCloud for Windows is installed;
 OneDrive and Dropbox work on iPhone through their apps. Open tabs aren't synced.
 Code: `desktop/sync.js` and `ios/Eclipse/Sync.swift` share one file format and must be kept in step.
 
