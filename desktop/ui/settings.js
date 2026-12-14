@@ -34,6 +34,7 @@ function render() {
   renderStartPage();
   renderPrivacyNotes();
   renderSync();
+  renderProfiles();
   $('about-name').textContent = state.about.name;
   $('about-detail').textContent = `Version ${state.about.version} · Chromium ${state.about.chromium} · Electron ${state.about.electron}`;
 }
@@ -235,6 +236,98 @@ $('import-go').onclick = () => runImport('importFrom', $('import-source').value)
 $('import-file').onclick = () => runImport('importFile');
 findImportSources();
 
+// ---- Profiles ----
+let renaming = null; // the id of the profile being renamed
+function profileError(text) {
+  $('profile-error').textContent = text || '';
+  $('profile-error').hidden = !text;
+}
+function renderProfiles() {
+  const ps = state.profiles;
+  const many = ps.list.length > 1;
+  const kept = renaming && document.getElementById('renameinput');
+  const keptValue = kept ? kept.value : null;
+  const hadFocus = kept && document.activeElement === kept;
+  $('profilelist').replaceChildren(...ps.list.map((p) => {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const swatch = document.createElement('button');
+    swatch.className = 'swatch';
+    swatch.style.setProperty('--c', p.color);
+    swatch.title = 'Change color';
+    swatch.setAttribute('aria-label', `Change the color of ${p.name}`);
+    swatch.onclick = () => {
+      const next = ps.colors[(ps.colors.indexOf(p.color) + 1) % ps.colors.length];
+      api.call('profileColor', { id: p.id, color: next });
+    };
+    row.append(swatch);
+    if (renaming === p.id) {
+      const box = document.createElement('div');
+      box.className = 'rename';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.id = 'renameinput';
+      input.maxLength = 40;
+      input.value = keptValue ?? p.name;
+      input.setAttribute('aria-label', `New name for ${p.name}`);
+      const save = async () => {
+        const r = await api.call('profileRename', { id: p.id, name: input.value });
+        if (r?.error) { profileError(r.error); return; }
+        profileError('');
+        renaming = null;
+        render();
+      };
+      const cancel = () => { renaming = null; profileError(''); render(); };
+      input.onkeydown = (e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') cancel(); };
+      const ok = document.createElement('button'); ok.className = 'primary'; ok.textContent = 'Save'; ok.onclick = save;
+      const no = document.createElement('button'); no.textContent = 'Cancel'; no.onclick = cancel;
+      box.append(input, ok, no);
+      row.append(box);
+      if (!kept || hadFocus) requestAnimationFrame(() => { input.focus(); if (!kept) input.select(); });
+      return row;
+    }
+    const label = document.createElement('div');
+    label.className = 'label';
+    const b = document.createElement('b');
+    b.textContent = p.name;
+    if (p.id === ps.current && many) {
+      const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = 'This window'; b.append(tag);
+    }
+    label.append(b);
+    if (p.id !== ps.current && p.open) {
+      const small = document.createElement('small'); small.textContent = 'Open in another window'; label.append(small);
+    }
+    row.append(label);
+    const button = (text, onclick, cls) => {
+      const el = document.createElement('button'); el.textContent = text; el.onclick = onclick; if (cls) el.className = cls; return el;
+    };
+    if (p.id !== ps.current) row.append(button('Open', () => api.call('profileOpen', p.id)));
+    row.append(button('Rename', () => { renaming = p.id; profileError(''); render(); }));
+    if (!p.first && p.id !== ps.current) {
+      row.append(button('Remove…', async () => {
+        const r = await api.call('profileRemove', p.id);
+        profileError(r?.error || '');
+      }, 'danger'));
+    }
+    return row;
+  }));
+  // Sync works per profile; say which one this page is about.
+  const me = ps.list.find((p) => p.id === ps.current);
+  $('sync-profile').hidden = !many;
+  if (many && me) {
+    $('sync-profile').textContent = `Sync here is for the profile “${me.name}”; each profile syncs on its own. `
+      + `Its files go in a folder named “${state.sync.dirName}” inside the folder you pick.`;
+  }
+}
+async function addProfile() {
+  const r = await api.call('profileAdd', { name: $('newprofile').value });
+  if (r?.error) { profileError(r.error); return; }
+  profileError('');
+  $('newprofile').value = '';
+}
+$('addprofile').onclick = addProfile;
+$('newprofile').onkeydown = (e) => { if (e.key === 'Enter') addProfile(); };
+
 // ---- Sections (main.js calls showSection when it opens Settings at one) ----
 window.showSection = (id) => {
   const sec = document.getElementById(id);
@@ -242,6 +335,7 @@ window.showSection = (id) => {
   sec.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   sec.classList.add('flash');
   setTimeout(() => sec.classList.remove('flash'), 1200);
+  if (id === 'profiles') $('newprofile').focus({ preventScroll: true });
 };
 
 api.onState((s) => { state = s; render(); });

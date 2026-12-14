@@ -21,6 +21,7 @@
       "settings-preload.js",
       "sync.js",
       "import.js",
+      "profiles.js",
       "ui/**/*",
       "build/icon.png"
     ],

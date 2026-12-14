@@ -151,6 +151,12 @@ body.finding #findbar { display: flex; }
 #findcount.none { color: #c2410c; }
 @media (prefers-color-scheme: dark) { #findcount.none { color: #fb923c; } }
 
+/* ---- Profile badge: the profile's initial in its color ---- */
+#profile { width: 30px; height: 30px; }
+#profileinit { width: 20px; height: 20px; border-radius: 999px; display: grid; place-items: center;
+  background: var(--profile, #64748b); color: #fff; font-size: 11px; font-weight: 650; line-height: 1; }
+#capsule.editing #profile { display: none; }
+
 /* ---- Downloads button: a ring that fills as files download ---- */
 #dl { width: 30px; height: 30px; }
 #dl svg { width: 22px; height: 22px; }

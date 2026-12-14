@@ -62,6 +62,10 @@
   .device { display: flex; align-items: baseline; gap: 8px; }
   .device .when { margin-left: auto; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
   .homeurl { display: flex; gap: 8px; margin-left: 28px; }
+  .swatch { width: 22px; height: 22px; padding: 0; border-radius: 999px; border: 0; background: var(--c); flex: none; }
+  .swatch:hover:not(:disabled) { box-shadow: 0 0 0 2px var(--group), 0 0 0 4px var(--c); }
+  .rename { display: flex; gap: 8px; flex: 1; min-width: 0; }
+  .tag { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 6px; }
   [hidden] { display: none !important; }
   @media (prefers-reduced-motion: reduce) { .group { transition: none; } }
 </style>
@@ -147,6 +151,20 @@
     </div>
   </section>
 
+  <section id="profiles" aria-labelledby="h-profiles">
+    <h2 id="h-profiles">Profiles</h2>
+    <div class="group" id="profilelist"></div>
+    <div class="group" style="margin-top:12px">
+      <div class="row stack">
+        <div class="label"><b>Add a profile</b><small>For example Work and Personal. Each profile has its own bookmarks, history, sign-ins,
+          extensions, settings and sync, and opens in its own window.</small></div>
+        <div class="rename"><input type="text" id="newprofile" placeholder="Profile name" aria-label="New profile name" maxlength="40" autocomplete="off">
+          <button class="primary" id="addprofile">Add</button></div>
+        <div class="error" id="profile-error" role="alert" hidden></div>
+      </div>
+    </div>
+  </section>
+
   <section id="sync" aria-labelledby="h-sync">
     <h2 id="h-sync">Sync</h2>
     <div class="group" id="sync-off">
@@ -205,6 +223,7 @@
         </span>
       </div>
     </div>
+    <div class="hint" id="sync-profile" hidden></div>
   </section>
 
   <section id="about" aria-labelledby="h-about">

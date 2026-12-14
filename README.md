@@ -83,6 +83,18 @@ the top level. Bookmarks you already have are skipped, except that one sitting a
 the folder it's in there. The start page shows the first 24 top-level bookmarks (unless you chose something else for
 it in Settings); folders and the rest are in the library. With sync on, imported bookmarks and folders reach your other devices too.
 
+**Profiles (desktop).** Keep, for example, Work and Personal apart: each profile has its own bookmarks, history,
+sign-ins (cookies), extensions, settings and sync, and opens in its own window, so both can be open side by side.
+Add, rename, recolor or remove profiles in Settings › Profiles; with more than one, the dock shows the profile's
+initial in its color (click it to open another profile) and the window title names it. The Profiles menu does the
+same. Your existing data is the first profile, "Personal" (rename it if you like); it can't be removed. Removing
+another profile deletes its data on that computer, after asking, and only while its window is closed. Under the
+hood each profile runs as its own instance of the app with its own data folder (`Profiles/<id>` inside the app's
+data folder), so nothing leaks between them; on a Mac each open profile shows its own icon in the Dock. Each
+profile sets up sync on its own: the first profile syncs in `Eclipse Sync`, others in `Eclipse Sync (<name>)`, so
+two profiles can use the same cloud folder without mixing. The iOS app has no profiles; it syncs with whichever
+profile uses `Eclipse Sync` (the first one). Code: `desktop/profiles.js`.
+
 **Sync.** Bookmarks, history (the latest 2,000 pages) and settings, between any of your computers, iPhones and
 iPads, through a folder that iCloud Drive, OneDrive, Dropbox or Google Drive already keeps the same on your
 devices. There is no server: each device writes its own file into `Eclipse Sync` in that folder and reads the
@@ -191,6 +203,7 @@ desktop/
   preload.js       the small, safe bridge between the UI and main.js
   sync.js          sync through a cloud folder: encryption, file format, merging
   import.js        importing bookmarks from other browsers and bookmarks files
+  profiles.js      profiles: the list, their data folders, opening one in its own window
   settings-preload.js / signin-preload.js   page scripts for the Settings page and Google sign-in
   ui/index.html    the floating dock (address, tabs, buttons)
   ui/ui.js         renders the browser state, sends clicks to main.js

@@ -59,6 +59,10 @@ app.setName(APP_NAME);
 // Present as plain Chrome: some sites (and the Chrome Web Store) refuse or degrade for "Electron".
 app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|Eclipse|eclipse-browser|my-browser|MyBrowser|My Browser)\/[^ ]+/g, '');
 
+// Where profiles live, when it isn't the usual data folder (passed on to other profiles' instances).
+const PROFILES_DIR_ARG = process.argv.find((a) => a.startsWith('--eclipse-profiles-dir='));
+if (PROFILES_DIR_ARG) app.setPath('userData', path.resolve(PROFILES_DIR_ARG.slice('--eclipse-profiles-dir='.length)));
+
 // The browser used to be called "My Browser", and its data (bookmarks, history, extensions, settings,
 // sign-ins) is in a folder with that name. If that's where your data is, keep using it.
 (function keepOldDataFolder() {
@@ -69,6 +73,19 @@ app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|Eclipse|eclips
   const current = path.join(appData, APP_NAME);
   app.setPath('userData', hasData(old) && !hasData(current) ? old : current);
 })();
+
+// ---- Profiles (see profiles.js) ------------------------------------------------
+// Each profile (e.g. Work, Personal) has its own data folder and runs as its own instance of the
+// app, so its bookmarks, history, sign-ins, extensions, settings and sync stay apart.
+const Profiles = require('./profiles');
+const PROFILE_BASE = app.getPath('userData');
+const PROFILE = Profiles.fromArgs(process.argv, PROFILE_BASE);
+if (PROFILE !== Profiles.DEFAULT_ID) app.setPath('userData', Profiles.dirFor(PROFILE_BASE, PROFILE));
+// One instance per profile: opening a profile that's already open brings its window forward.
+const FIRST_INSTANCE = app.requestSingleInstanceLock();
+if (!FIRST_INSTANCE) app.quit();
+let profiles = Profiles.list(PROFILE_BASE);
+const currentProfile = () => profiles.find((p) => p.id === PROFILE) || profiles[0];
 
 // ---- Google sign-in ---------------------------------------------------------
 // Google refuses to sign in browsers built on Electron ("This browser or app may not be
@@ -128,6 +145,11 @@ let activeId = null;
 let isPageFullscreen = false;
 
 const windowBackground = () => (nativeTheme.shouldUseDarkColors ? '#16181d' : '#ffffff');
+// With more than one profile, every window says which profile it is.
+const windowTitle = (page) => {
+  const name = profiles.length > 1 ? `${APP_NAME} (${currentProfile().name})` : APP_NAME;
+  return page ? `${page} — ${name}` : name;
+};
 
 function createWindow() {
   win = new BaseWindow({
@@ -135,7 +157,7 @@ function createWindow() {
     height: 820,
     minWidth: 560,
     minHeight: 400,
-    title: APP_NAME,
+    title: windowTitle(),
     backgroundColor: windowBackground(),
     // No title bar or frame: pages fill the window, and the dock holds the window controls.
     ...(IS_MAC ? { titleBarStyle: 'hidden' } : { frame: false }),
@@ -1012,8 +1034,9 @@ function pushState() {
       themeColor: active.themeColor,
     } : null,
     maximized: win.isMaximized(),
+    profile: profiles.length > 1 ? { name: currentProfile().name, color: currentProfile().color } : null,
   });
-  if (active) win.setTitle(`${active.title || 'New Tab'} — ${APP_NAME}`);
+  win.setTitle(windowTitle(active ? active.title || 'New Tab' : ''));
 }
 
 // ---- Bookmarks ---------------------------------------------------------------
@@ -1311,6 +1334,7 @@ ipcMain.on('ui', (event, action, arg) => {
     case 'extGet': newTab(WEB_STORE_URL); break;
     case 'extLoadUnpacked': loadUnpackedExtension(); break;
     case 'openSettings': openSettings(/^[a-z]+$/.test(String(arg)) ? String(arg) : ''); break;
+    case 'profileMenu': showProfileMenu(); break;
     case 'winMaximize': if (win) { if (win.isMaximized()) win.unmaximize(); else win.maximize(); } break;
   }
 });
@@ -1319,6 +1343,83 @@ ipcMain.handle('suggest', (event, query) => {
   if (event.sender !== uiView?.webContents) return { items: [] };
   return suggest(query);
 });
+
+// ---- Profiles: opening, adding, renaming, removing ------------------------------------
+function launchProfile(id) {
+  if (id === PROFILE) { showWindow(); return; }
+  Profiles.launch(id, {
+    exe: process.execPath,
+    appArgs: [...(app.isPackaged ? [] : [app.getAppPath()]), ...(PROFILES_DIR_ARG ? [PROFILES_DIR_ARG] : [])],
+  });
+}
+function showWindow() {
+  if (!win) { createWindow(); return; }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+// Another instance changed the list (or this one did): update menus, titles and Settings.
+function profilesChanged() {
+  profiles = Profiles.list(PROFILE_BASE);
+  buildMenu();
+  pushState();
+  pushSettingsPage();
+}
+function profileMenuItems() {
+  return [
+    ...profiles.map((p) => ({ label: p.name, type: 'checkbox', checked: p.id === PROFILE, click: () => launchProfile(p.id) })),
+    { type: 'separator' },
+    { id: 'add-profile', label: 'Add Profile…', click: () => openSettings('profiles') },
+    { label: 'Manage Profiles…', click: () => openSettings('profiles') },
+  ];
+}
+function showProfileMenu() {
+  if (!win) return;
+  dock.menuOpen = true;
+  updateDock();
+  Menu.buildFromTemplate(profileMenuItems()).popup({ window: win, callback: () => { dock.menuOpen = false; updateDock(); } });
+}
+function profilesPageState() {
+  return {
+    current: PROFILE,
+    colors: Profiles.COLORS,
+    list: profiles.map((p) => ({ ...p, first: p.id === Profiles.DEFAULT_ID, open: p.id === PROFILE || Profiles.isRunning(PROFILE_BASE, p.id) })),
+  };
+}
+function addProfile(name) {
+  const r = Profiles.add(PROFILE_BASE, name);
+  if (r.error) return { error: r.error };
+  profilesChanged();
+  launchProfile(r.profile.id);
+  return { ok: true };
+}
+function renameProfile(id, name) {
+  const r = Profiles.rename(PROFILE_BASE, id, name);
+  if (!r.error) profilesChanged();
+  return r.error ? { error: r.error } : { ok: true };
+}
+function setProfileColor(id, color) {
+  const r = Profiles.setColor(PROFILE_BASE, id, color);
+  if (!r.error) profilesChanged();
+  return r.error ? { error: r.error } : { ok: true };
+}
+async function removeProfile(id) {
+  const p = profiles.find((q) => q.id === id);
+  if (!p) return { error: 'That profile no longer exists.' };
+  if (id === PROFILE) return { error: 'This is the profile you’re using. Remove it from another profile’s window.' };
+  if (Profiles.isRunning(PROFILE_BASE, id)) return { error: `“${p.name}” is open. Close its window first.` };
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'warning',
+    message: `Remove the profile “${p.name}”?`,
+    detail: 'Its bookmarks, history, sign-ins, extensions and settings on this computer will be deleted. Anything it synced stays in its sync folder.',
+    buttons: ['Remove', 'Cancel'], defaultId: 1, cancelId: 1,
+  });
+  if (response !== 0) return { cancelled: true };
+  const r = Profiles.remove(PROFILE_BASE, id);
+  if (r.error) return { error: r.error };
+  profilesChanged();
+  return { ok: true };
+}
 
 function showTabMenu(id) {
   if (!getTab(id)) return;
@@ -1450,6 +1551,7 @@ function buildMenu() {
       label: 'History',
       submenu: [{ id: 'clear-data', label: 'Clear Browsing Data…', accelerator: 'CmdOrCtrl+Shift+Delete', click: () => openSettings('privacy') }],
     },
+    { label: 'Profiles', submenu: profileMenuItems() },
     ...(IS_MAC ? [{ role: 'windowMenu' }] : []),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -1509,6 +1611,7 @@ function settingsPageState() {
     folders: allFolders(),
     engines: Object.entries(SEARCH_ENGINES).map(([id, e]) => ({ id, name: e.name })),
     sync: syncPageState(),
+    profiles: profilesPageState(),
     about: { name: APP_NAME, version: app.getVersion(), chromium: process.versions.chrome, electron: process.versions.electron },
   };
 }
@@ -1535,6 +1638,11 @@ ipcMain.handle('settings', async (event, action, arg) => {
     case 'importFind': return findImportSources();
     case 'importFrom': return importFromBrowser(String(arg));
     case 'importFile': return importFromFile();
+    case 'profileAdd': return addProfile(arg?.name);
+    case 'profileRename': return renameProfile(String(arg?.id), arg?.name);
+    case 'profileColor': return setProfileColor(String(arg?.id), String(arg?.color));
+    case 'profileRemove': return removeProfile(String(arg));
+    case 'profileOpen': launchProfile(String(arg)); return true;
   }
   return null;
 });
@@ -1650,8 +1758,14 @@ const Sync = require('./sync');
 const syncStateFile = () => path.join(app.getPath('userData'), 'sync.json');
 let syncState = { deviceId: '', folder: null, key: null, kinds: { bookmarks: true, history: true, settings: true }, bookmarkDeletions: [], historyClears: [], written: '' };
 const syncRun = { busy: false, last: 0, error: null, devices: [], unreadable: 0, timer: null, soon: null };
+// Each profile syncs in its own folder inside the one you pick (see Profiles.syncFolderName); once
+// sync is on, the name is kept, so renaming the profile doesn't move it.
+function useSyncFolderName() {
+  Sync.useFolderName(syncState.dirName || Profiles.syncFolderName(PROFILE_BASE, PROFILE, Sync.FOLDER_NAME));
+}
 function loadSyncState() {
   try { Object.assign(syncState, JSON.parse(fs.readFileSync(syncStateFile(), 'utf8'))); } catch { /* first run */ }
+  useSyncFolderName();
   if (!syncState.deviceId) { syncState.deviceId = require('crypto').randomUUID(); saveSyncState(); }
 }
 function saveSyncState() {
@@ -1684,6 +1798,7 @@ function syncPageState() {
     unreadable: syncRun.unreadable,
     device: thisDevice(),
     devices: syncRun.devices,
+    dirName: Sync.folderName(),
   };
 }
 
@@ -1695,12 +1810,14 @@ async function chooseSyncFolder() {
   });
   if (r.canceled || !r.filePaths[0]) return null;
   const folder = r.filePaths[0];
+  useSyncFolderName();
   const k = Sync.readKeyFile(folder);
   return { folder, existing: !!k && !k.unsupported && !k.unreadable, problem: k?.unsupported ? 'unsupported' : k?.unreadable ? 'unreadable' : null };
 }
 async function startSyncIn({ folder, passphrase }) {
   if (!folder || !fs.existsSync(folder)) return { error: 'That folder is no longer there.' };
   if (String(passphrase || '').length < 8) return { error: 'Use a passphrase of at least 8 characters.' };
+  useSyncFolderName();
   const existing = Sync.readKeyFile(folder);
   let key;
   try {
@@ -1712,6 +1829,7 @@ async function startSyncIn({ folder, passphrase }) {
     } else key = await Sync.createSync(folder, passphrase);
   } catch (err) { return { error: `Couldn’t set up sync: ${err.message}` }; }
   syncState.folder = folder;
+  syncState.dirName = Sync.folderName();
   storeKey(key);
   syncState.written = '';
   saveSyncState();
@@ -1729,8 +1847,9 @@ function setSyncKinds(kinds) {
 function turnOffSync() {
   // Take this device out of the folder; the data stays on this device and the others.
   try { if (syncState.folder) fs.rmSync(path.join(Sync.syncDir(syncState.folder), `${syncState.deviceId}.sync`), { force: true }); } catch { /* folder gone */ }
-  Object.assign(syncState, { folder: null, key: null, written: '' });
+  Object.assign(syncState, { folder: null, key: null, written: '', dirName: '' });
   saveSyncState();
+  useSyncFolderName();
   clearInterval(syncRun.timer);
   Object.assign(syncRun, { timer: null, error: null, devices: [], unreadable: 0, last: 0 });
   pushSettingsPage();
@@ -1815,7 +1934,13 @@ function setupPermissions() {
 }
 
 // ---- App lifecycle ------------------------------------------------------------
+app.on('second-instance', () => { if (app.isReady()) showWindow(); });
+
 app.whenReady().then(() => {
+  if (!FIRST_INSTANCE) return; // this profile is already open; its window was brought forward
+  Profiles.markRunning(app.getPath('userData'));
+  app.on('will-quit', () => Profiles.markStopped(app.getPath('userData')));
+  fs.watchFile(path.join(PROFILE_BASE, 'profiles.json'), { interval: 1500 }, profilesChanged);
   loadSettings();
   loadSyncState();
   loadBookmarks();

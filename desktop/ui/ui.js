@@ -106,6 +106,8 @@ $('libsettings').onclick = () => { closePanel('library', { now: true }); send('o
 $('bmimport').onclick = () => { closePanel('library', { now: true }); send('openSettings', 'bookmarks'); };
 // Pressing the button doesn't take focus from the address field, so the dock doesn't change
 // shape under the pointer; the click then leaves the field and opens the library.
+$('profile').onmousedown = (e) => e.preventDefault();
+$('profile').onclick = () => { if (document.activeElement === address) address.blur(); send('profileMenu'); };
 $('more').onmousedown = (e) => e.preventDefault();
 $('more').onclick = () => { if (document.activeElement === address) address.blur(); toggleLibrary(); };
 
@@ -749,6 +751,14 @@ function render(state) {
   $('star').classList.toggle('on', !!a.bookmarked);
   $('star').title = a.bookmarked ? 'Remove bookmark' : 'Bookmark this page';
   $('winmax').title = state.maximized ? 'Restore' : 'Maximize';
+  const prof = state.profile;
+  $('profile').hidden = !prof;
+  if (prof) {
+    $('profileinit').textContent = ([...prof.name][0] || '?').toUpperCase();
+    $('profile').style.setProperty('--profile', prof.color);
+    $('profile').title = `Profile: ${prof.name}`;
+    $('profile').setAttribute('aria-label', `Profile: ${prof.name}. Switch profile`);
+  }
 
   // Forget snapshots of closed tabs.
   for (const id of thumbs.keys()) if (!state.tabs.some((t) => t.id === id)) thumbs.delete(id);

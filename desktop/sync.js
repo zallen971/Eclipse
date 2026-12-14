@@ -24,7 +24,10 @@ const CHECK_TEXT = 'my-browser-sync';
 const TOMBSTONE_DAYS = 90;     // how long deletions are remembered
 const SYNC_HISTORY_LIMIT = 2000;
 
-const syncDir = (folder) => path.join(folder, FOLDER_NAME);
+// The folder the files go in, inside the folder you pick. Each profile uses its own (see profiles.js).
+let folderName = FOLDER_NAME;
+const useFolderName = (name) => { folderName = String(name || FOLDER_NAME); };
+const syncDir = (folder) => path.join(folder, folderName);
 const keyFile = (folder) => path.join(syncDir(folder), 'key.json');
 const deviceFile = (folder, id) => path.join(syncDir(folder), `${id}.sync`);
 
@@ -215,6 +218,6 @@ function snapshotFor(device, data, kinds) {
 }
 
 module.exports = {
-  FOLDER_NAME, syncDir, readKeyFile, createSync, joinSync, writeDevice, readDevices,
+  FOLDER_NAME, useFolderName, folderName: () => folderName, syncDir, readKeyFile, createSync, joinSync, writeDevice, readDevices,
   merge, snapshotFor, isCleared, mergeClears, seal, open, deriveKey, cleanFolder,
 };
