@@ -1,8 +1,9 @@
 # Builds the desktop installers on real Windows, macOS and Linux machines.
 # - Run it from the Actions tab ("Run workflow"): the installers appear as downloadable
-#   artifacts on the run's page.
-# - To make a GitHub Release with the installers attached, either run it with "Make a release"
-#   ticked (it tags the commit v<version> from desktop/package.json), or push a tag like v0.1.0.
+#   artifacts on the run's page (these count toward the account's Actions storage).
+# - To make a GitHub Release, either run it with "Make a release" ticked (it tags the commit
+#   v<version> from desktop/package.json), or push a tag like v0.1.0. Each build then attaches
+#   its installers to the release directly (release files don't use Actions storage).
 name: Build desktop browser
 
 on:
@@ -16,7 +17,33 @@ on:
     tags: ['v*']
 
 jobs:
+  # When releasing: a draft release for the builds to attach their installers to.
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release }}
+        run: |
+          if [ "$RELEASE" != "true" ]; then echo "tag=" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then tag="$GITHUB_REF_NAME"
+          else tag="v$(node -p "require('./desktop/package.json').version")"; fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::A release named $tag already exists. Raise version in desktop/package.json, or delete that release."
+            exit 1
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "Eclipse ${tag#v}" --generate-notes
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -28,9 +55,12 @@ jobs:
           - os: ubuntu-latest
             args: --linux
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     defaults:
       run:
         working-directory: desktop
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -40,7 +70,18 @@ jobs:
       - run: npx electron-builder ${{ matrix.args }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false # unsigned build; see README for code signing
+      - name: Attach the installers to the release
+        if: needs.prepare.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          files=(dist/*.exe dist/*.dmg dist/*.AppImage dist/*.deb)
+          ls -l "${files[@]}"
+          gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
       - uses: actions/upload-artifact@v4
+        if: needs.prepare.outputs.tag == ''
         with:
           name: installer-${{ matrix.os }}
           if-no-files-found: error
@@ -50,28 +91,15 @@ jobs:
             desktop/dist/*.AppImage
             desktop/dist/*.deb
 
-  release:
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.release
-    needs: build
+  # Publishes the release once every installer is attached.
+  publish:
+    needs: [prepare, build]
+    if: needs.prepare.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: installers
-          merge-multiple: true
-      - name: Make the release
-        env:
+      - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then tag="$GITHUB_REF_NAME"
-          else tag="v$(node -p "require('./desktop/package.json').version")"; fi
-          ls -l installers
-          # Tags this commit if the tag isn't there yet.
-          gh release create "$tag" installers/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "Eclipse ${tag#v}" \
-            --generate-notes
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
