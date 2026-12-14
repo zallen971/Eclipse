@@ -10,7 +10,15 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
 
 ## Features
 
-**The floating dock (desktop).** There are no toolbars: every page fills the whole window.
+**The toolbar (desktop).** A bar across the top of the window, with the page below it. Each part has an area
+of its own: back and forward; the address field (the site and its path, with the bookmark star and reload at
+its end); the tabs; the tools (downloads, profile, the library, and the ⋯ menu); and, on Windows and Linux, the
+window buttons (on a Mac, the window's own buttons sit at the left). Suggestions, the tab spread, the library,
+the menu and find drop down below the bar, under what opened them. Drag an empty part of the bar to move the
+window. Prefer the page to fill the window? Settings › General › Toolbar › **Floating dock at the bottom**
+gives you the dock described next.
+
+**The floating dock (desktop, Settings › Toolbar).** No toolbar: every page fills the whole window.
 - At rest, the browser is a short line at the bottom center. Move the pointer toward it, or press
   **Ctrl/Cmd+L**, and it grows into a capsule with the address, back/forward, tabs and window controls.
   Move away and it shrinks back. While a page loads, the resting line shimmers.
@@ -75,7 +83,7 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
   Clear Browsing Data and Settings.
 - Extensions are desktop-only: Apple doesn't allow browser extensions in iOS apps other than Safari.
 
-**Settings & Privacy.** Desktop: Settings in the dock's menu (the ⋯ button), File › Settings (Ctrl+,) or
+**Settings & Privacy.** Desktop: Settings in the ⋯ menu, File › Settings (Ctrl+,) or
 the app menu on Mac (Cmd+,), or type `browser://settings`. iOS: Settings in the dock's menu or the library.
 - Search engine (Google, Bing, DuckDuckGo, Brave Search, Ecosia) and home page (start page or a web address)
 - What the start page shows under the search field: your top-level bookmarks (the default), one bookmark
@@ -101,7 +109,14 @@ initial in its color (click it to open another profile) and the window title nam
 same. Your existing data is the first profile, "Personal" (rename it if you like); it can't be removed. Removing
 another profile deletes its data on that computer, after asking, and only while its window is closed. Under the
 hood each profile runs as its own instance of the app with its own data folder (`Profiles/<id>` inside the app's
-data folder), so nothing leaks between them; on a Mac each open profile shows its own icon in the Dock. Each
+data folder), so nothing leaks between them; on a Mac each open profile shows its own icon in the Dock. **Each profile is an app of its own:** profiles other
+than the first get the Eclipse icon with a badge in the profile's color and initial, and a launcher named, for
+example, "Eclipse (Work)" that opens that profile. On Windows it's in the Start menu, and the profile's windows
+get their own taskbar button: pin it to keep the profile on the taskbar. On a Mac the launcher is in
+`~/Applications`; drag it to the Dock to keep it there (the open profile shows as its own Dock icon with the
+badge). On Linux (the AppImage) it's in your app list; most docks still group the windows of every profile under
+one Eclipse icon, because the window class comes from the app and can't differ per profile. Launchers follow
+renames and color changes and go away with their profile; they're made by installed copies only. Each
 profile has its own sync (its own folder, passphrase and devices), set up in that profile's window; Settings ›
 Sync says which profile it's for, and Settings › Profiles shows where each one syncs. By default the first profile
 syncs in `Eclipse Sync` and others in `Eclipse Sync (<name>)`, so two profiles can share a cloud folder without
@@ -148,13 +163,13 @@ Links open in the first profile's window. A copy started with `npm start` can't 
 most blockers use (EasyList, EasyPrivacy and uBlock Origin's), and hides the empty spaces ads leave behind. It
 uses Ghostery's open-source blocking engine (`@ghostery/adblocker`, MPL-2.0). The lists are downloaded when
 Eclipse first starts and refreshed every few days; they're kept, compiled, in `adblock-engine.bin` in the app's
-data folder and shared by all profiles. The dock's menu (⋯) shows how many requests were blocked on the
+data folder and shared by all profiles. The ⋯ menu shows how many requests were blocked on the
 current page and has a switch to turn blocking off for that site (it reloads the page). Settings › Privacy
 turns it off everywhere and lists the sites where it's off. Some trackers are replaced with a harmless stand-in
 rather than blocked, so pages that expect them keep working. Pages you open yourself are never blocked, and
 neither are extensions. Code: `desktop/blocker.js`.
 
-**Private window (desktop).** File › New Private Window (Ctrl/Cmd+Shift+N), or in the dock's menu. It opens as
+**Private window (desktop).** File › New Private Window (Ctrl/Cmd+Shift+N), or in the ⋯ menu. It opens as
 its own instance of the app with a temporary data folder, so cookies, sign-ins, history, cache and downloads list
 are forgotten when it closes; the folder is deleted then (or, if that can't be done, the next time Eclipse
 starts). It starts with a copy of the profile's bookmarks (which can't be changed in it) and settings (changes
@@ -165,17 +180,18 @@ saved them. Private isn't invisible: sites, your network and your internet provi
 
 **Print and Save as PDF (desktop).** File › Print… (Ctrl/Cmd+P) opens the system print dialog. File › Save as
 PDF… (Ctrl/Cmd+Shift+P) saves the page as a PDF, on Letter paper in the US and Canada (and a few other
-countries) and A4 elsewhere, and lists it in Downloads. Both are also in the dock's menu and the page's
+countries) and A4 elsewhere, and lists it in Downloads. Both are also in the ⋯ menu and the page's
 right-click menu.
 
-**Updates (desktop).** Eclipse checks for a new version shortly after it starts and every 6 hours, downloads
-it in the background, and asks whether to restart now; otherwise it updates the next time you quit (Windows and
-the Linux AppImage) or asks again next time. To check right away, choose **Check for Updates…**: in the
-Eclipse menu on a Mac, the Help menu on Windows and Linux, or the dock's ⋯ menu. It says whether you're up to
-date, offers a newer version, or says what went wrong. Settings › About shows the same, with a switch to turn
+**Updates (desktop).** Eclipse checks for a new version shortly after it starts and every 6 hours and downloads
+it in the background. When it's ready, a small blue dot appears on the ⋯ menu button and the menu offers
+**Restart**; otherwise it updates the next time you quit. No dialog box interrupts you. To check right away,
+choose **Check for Updates…** (the Eclipse menu on a Mac, the Help menu on Windows and Linux): it opens the ⋯ menu,
+which shows the check as it happens, whether you're up to date, a **Download** button for a newer version (when
+automatic downloading is off), download progress, or what went wrong, with **Try again**. Settings › About shows the same, with a switch to turn
 automatic downloading off. On a Mac, because the app isn't signed with an Apple Developer ID (macOS's own
 updater only installs signed apps), Eclipse downloads the new `.dmg` itself, checks it against the SHA-256
-checksum GitHub lists for it, and on restart replaces the app with the new one and opens it; if it can't
+checksum GitHub lists for it, and on restart (or when you quit) replaces the app with the new one; if it can't
 replace the app (for example, it's somewhere Eclipse can't write), it opens the `.dmg` for you to drag Eclipse
 into Applications. The `.deb` isn't updated by Eclipse (reinstall it, or use the AppImage), and neither is a
 copy started with `npm start`. Updates come from this repository's
@@ -230,9 +246,9 @@ npm start          # run the browser
 electron-builder can only make each OS's installer on that OS (a Mac app must be built on a Mac).
 
 ```bash
-npm run dist:win     # on Windows → dist/Eclipse-Setup-0.3.2.exe
-npm run dist:mac     # on a Mac   → dist/Eclipse-0.3.2.dmg
-npm run dist:linux   # on Linux   → dist/Eclipse-0.3.2.AppImage and .deb
+npm run dist:win     # on Windows → dist/Eclipse-Setup-0.3.3.exe
+npm run dist:mac     # on a Mac   → dist/Eclipse-0.3.3.dmg
+npm run dist:linux   # on Linux   → dist/Eclipse-0.3.3.AppImage and .deb
 ```
 
 **Without owning all three computers:** the included workflow `.github/workflows/build-desktop.yml` builds all
@@ -310,13 +326,14 @@ desktop/
   sync.js          sync through a cloud folder: encryption, file format, merging
   import.js        importing bookmarks from other browsers and bookmarks files
   profiles.js      profiles: the list, their data folders, opening one in its own window
+  profileicons.js  each profile's badged icon and launcher (Start menu, ~/Applications, app list)
   cloudfolders.js  finds Google Drive, iCloud Drive, OneDrive and Dropbox folders for sync
   passwords.js     saved passwords: storage (encrypted by the OS), what to offer to save
   blocker.js       ad and tracker blocking (filter lists, per-site switch, blocked counts)
   updates.js       automatic updates (electron-updater; the Mac's own .dmg-based updater)
   settings-preload.js / signin-preload.js / passwords-preload.js
                    page scripts for the Settings page, Google sign-in, and saving/filling passwords
-  ui/index.html    the floating dock (address, tabs, buttons)
+  ui/index.html    the toolbar: a bar at the top, or the floating dock (address, tabs, buttons, menu)
   ui/ui.js         renders the browser state, sends clicks to main.js
   ui/style.css     browser look (follows the system's light/dark mode)
   ui/newtab.html   start page with favorites (ui/newtab.js renders them)

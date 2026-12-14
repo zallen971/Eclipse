@@ -123,6 +123,12 @@ const FIRST_INSTANCE = app.requestSingleInstanceLock();
 if (!FIRST_INSTANCE) app.quit();
 let profiles = Profiles.list(PROFILE_BASE);
 const currentProfile = () => profiles.find((p) => p.id === PROFILE) || profiles[0];
+// Each profile is an app of its own on the taskbar (Windows): its own app ID, so its windows get
+// their own taskbar button, which can be pinned. See profileicons.js.
+const ProfileIcons = require('./profileicons');
+const APP_ID = require('./package.json').build?.appId || 'com.example.mybrowser';
+const IS_WIN = process.platform === 'win32';
+if (IS_WIN) app.setAppUserModelId(PROFILE === Profiles.DEFAULT_ID ? APP_ID : ProfileIcons.appUserModelId(APP_ID, PROFILE));
 
 // ---- Google sign-in ---------------------------------------------------------
 // Google refuses to sign in browsers built on Electron ("This browser or app may not be
@@ -303,6 +309,9 @@ function createWindow() {
     query: { platform: process.platform },
   });
   uiView.webContents.once('did-finish-load', () => {
+    // This profile's icon, and (a little later, once) every profile's launcher.
+    applyProfileIcon();
+    if (!PRIVATE) setTimeout(syncProfileLaunchers, process.env.ECLIPSE_LAUNCHERS_TEST ? 500 : 8000);
     // Links that started the browser (see "Links from other apps") open instead of the home page.
     const urls = launchUrls.splice(0);
     if (urls.length) for (const url of urls) newTab(url); else newTab(homeUrl());
@@ -1946,6 +1955,155 @@ function profilesChanged() {
   buildMenu();
   pushState();
   pushSettingsPage();
+  applyProfileIcon(); // its name or color may have changed
+}
+
+// ---- Each profile's own icon and launcher (see profileicons.js) ----------------------
+// The Eclipse icon with a badge: a circle in the profile's color, with its initial. Drawn in the
+// dock's page (it has a canvas), as PNGs of the sizes asked for.
+function drawProfileBadges(src, color, letter, sizes) {
+  return (async () => {
+    const img = new Image();
+    img.src = src;
+    await img.decode();
+    const out = [];
+    for (const size of sizes) {
+      const c = document.createElement('canvas');
+      c.width = c.height = size;
+      const g = c.getContext('2d');
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(img, 0, 0, size, size);
+      const r = size * 0.24;
+      const cx = size - r - size * 0.03;
+      const cy = size - r - size * 0.03;
+      g.beginPath(); g.arc(cx, cy, r + Math.max(1, size * 0.035), 0, Math.PI * 2); g.fillStyle = '#ffffff'; g.fill();
+      g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fillStyle = color; g.fill();
+      if (size >= 24) {
+        g.fillStyle = '#ffffff';
+        g.font = `700 ${Math.round(r * 1.2)}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(letter, cx, cy + r * 0.07);
+      }
+      out.push({ size, data: c.toDataURL('image/png').split(',')[1] });
+    }
+    return out;
+  })();
+}
+let appIconData = null;
+async function profileIconPngs(profile, sizes) {
+  if (!uiView || uiView.webContents.isDestroyed()) return null;
+  appIconData ??= `data:image/png;base64,${fs.readFileSync(path.join(__dirname, 'build', 'icon.png')).toString('base64')}`;
+  const letter = ([...profile.name][0] || '?').toUpperCase();
+  const args = [appIconData, profile.color, letter, sizes].map((a) => JSON.stringify(a)).join(', ');
+  const out = await uiView.webContents.executeJavaScript(`(${drawProfileBadges.toString()})(${args})`);
+  return out.map((o) => ({ size: o.size, buf: Buffer.from(o.data, 'base64') }));
+}
+const ICON_SIZES = { win32: [16, 24, 32, 48, 64, 256], darwin: [128, 256, 512, 1024], linux: [256] };
+// Writes the profile's icon files into its own folder: icon.png, and icon.ico or icon.icns.
+async function writeProfileIcons(profile) {
+  const sizes = ICON_SIZES[process.platform] || ICON_SIZES.linux;
+  const pngs = await profileIconPngs(profile, [...new Set([...sizes, 256])]);
+  if (!pngs) return null;
+  const dir = path.join(Profiles.dirFor(PROFILE_BASE, profile.id), 'Icon');
+  fs.mkdirSync(dir, { recursive: true });
+  const files = { png: path.join(dir, 'icon.png') };
+  fs.writeFileSync(files.png, pngs.find((p) => p.size === 256).buf);
+  if (process.platform === 'win32') fs.writeFileSync(files.ico = path.join(dir, 'icon.ico'), ProfileIcons.ico(pngs.filter((p) => sizes.includes(p.size))));
+  if (process.platform === 'darwin') fs.writeFileSync(files.icns = path.join(dir, 'icon.icns'), ProfileIcons.icns(pngs.filter((p) => sizes.includes(p.size))));
+  return { files, pngs };
+}
+
+// This window: the badged icon in the taskbar or Dock (not for the first profile, which is plain
+// Eclipse). On Windows, pinning the taskbar button keeps this profile.
+let profileIconKey = '';
+async function applyProfileIcon() {
+  if (!win || PROFILE === Profiles.DEFAULT_ID) return;
+  const p = currentProfile();
+  const key = `${p.name}|${p.color}`;
+  if (key === profileIconKey) return;
+  profileIconKey = key;
+  try {
+    const made = await writeProfileIcons(p);
+    if (!made || !win) return;
+    const big = made.pngs.reduce((a, b) => (b.size > a.size ? b : a));
+    if (IS_MAC) app.dock?.setIcon(nativeImage.createFromBuffer(big.buf));
+    else win.setIcon(nativeImage.createFromBuffer(made.pngs.find((x) => x.size === 256).buf));
+    if (IS_WIN && !PRIVATE) {
+      const launch = profileLaunchCommand(p.id);
+      win.setAppDetails?.({
+        appId: ProfileIcons.appUserModelId(APP_ID, p.id),
+        appIconPath: made.files.ico, appIconIndex: 0,
+        relaunchCommand: [launch.exe, ...launch.args].map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' '),
+        relaunchDisplayName: ProfileIcons.displayName(APP_NAME, p),
+      });
+    }
+  } catch (err) { console.error('Profile icon:', err.message); profileIconKey = ''; }
+}
+
+// How to start a profile: the installed app (or the AppImage) with its profile argument.
+function profileLaunchCommand(id) {
+  return { exe: process.env.APPIMAGE || process.execPath, args: [`${Profiles.ARG}${id}`] };
+}
+
+// Launchers: "Eclipse (Work)" in the Start menu (Windows), ~/Applications (Mac) or the app list
+// (Linux), one for each profile but the first (that's Eclipse itself). Made for an installed copy;
+// ECLIPSE_LAUNCHERS_TEST (tests only) makes them in a test folder instead.
+const LAUNCHERS_FILE = 'launchers.json';
+function launcherPlaces() {
+  const test = process.env.ECLIPSE_LAUNCHERS_TEST;
+  if (!app.isPackaged && !test) return null;
+  if (process.platform === 'linux' && !process.env.APPIMAGE && !test) return null; // a .deb has its own menu entry
+  return ProfileIcons.places({
+    platform: process.platform, home: test || require('os').homedir(), appData: test || app.getPath('appData'),
+    xdgDataHome: test ? null : process.env.XDG_DATA_HOME,
+  });
+}
+let launchersBusy = Promise.resolve();
+function syncProfileLaunchers() {
+  launchersBusy = launchersBusy.then(syncProfileLaunchersNow, syncProfileLaunchersNow);
+  return launchersBusy;
+}
+async function syncProfileLaunchersNow() {
+  const where = launcherPlaces();
+  if (!where || PRIVATE || !uiView) return;
+  const record = path.join(PROFILE_BASE, LAUNCHERS_FILE);
+  let made = [];
+  try { made = JSON.parse(fs.readFileSync(record, 'utf8')).paths || []; } catch { /* none yet */ }
+  const want = [];
+  for (const p of Profiles.list(PROFILE_BASE)) {
+    if (p.id === Profiles.DEFAULT_ID) continue;
+    const file = ProfileIcons.launcherPath(where, process.platform, APP_NAME, p, DESKTOP_FILE.replace(/\.desktop$/, ''));
+    want.push(file);
+    try {
+      const icons = await writeProfileIcons(p);
+      if (!icons) continue;
+      const name = ProfileIcons.displayName(APP_NAME, p);
+      const launch = profileLaunchCommand(p.id);
+      fs.mkdirSync(where.dir, { recursive: true });
+      if (process.platform === 'win32') {
+        shell.writeShortcutLink(file, 'replace', {
+          target: launch.exe, args: launch.args.join(' '), description: `Opens the profile ${p.name}`,
+          icon: icons.files.ico, iconIndex: 0, appUserModelId: ProfileIcons.appUserModelId(APP_ID, p.id),
+        }) || shell.writeShortcutLink(file, 'create', {
+          target: launch.exe, args: launch.args.join(' '), description: `Opens the profile ${p.name}`,
+          icon: icons.files.ico, iconIndex: 0, appUserModelId: ProfileIcons.appUserModelId(APP_ID, p.id),
+        });
+      } else if (process.platform === 'darwin') {
+        ProfileIcons.writeMacLauncher(where.dir, {
+          name, bundleId: ProfileIcons.appUserModelId(APP_ID, p.id), args: launch.args,
+          appBundle: path.resolve(process.execPath, '..', '..', '..'), icnsBuf: fs.readFileSync(icons.files.icns),
+        });
+      } else {
+        const tmp = `${file}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, ProfileIcons.desktopEntry({ name, exec: launch.exe, args: launch.args, icon: icons.files.png, comment: `Opens the profile ${p.name}` }), { mode: 0o755 });
+        fs.renameSync(tmp, file);
+      }
+    } catch (err) { console.error('Profile launcher:', err.message); }
+  }
+  // Take away launchers of profiles that were removed or renamed.
+  for (const old of made) if (!want.includes(old)) fs.rmSync(old, { recursive: true, force: true });
+  try { fs.writeFileSync(record, JSON.stringify({ paths: want }, null, 2)); } catch { /* next time */ }
 }
 function profileMenuItems() {
   return [
@@ -1999,17 +2157,18 @@ function addProfile(name) {
   const r = Profiles.add(PROFILE_BASE, name);
   if (r.error) return { error: r.error };
   profilesChanged();
+  syncProfileLaunchers();
   launchProfile(r.profile.id);
   return { ok: true };
 }
 function renameProfile(id, name) {
   const r = Profiles.rename(PROFILE_BASE, id, name);
-  if (!r.error) profilesChanged();
+  if (!r.error) { profilesChanged(); syncProfileLaunchers(); }
   return r.error ? { error: r.error } : { ok: true };
 }
 function setProfileColor(id, color) {
   const r = Profiles.setColor(PROFILE_BASE, id, color);
-  if (!r.error) profilesChanged();
+  if (!r.error) { profilesChanged(); syncProfileLaunchers(); }
   return r.error ? { error: r.error } : { ok: true };
 }
 async function removeProfile(id) {
@@ -2027,6 +2186,7 @@ async function removeProfile(id) {
   const r = Profiles.remove(PROFILE_BASE, id);
   if (r.error) return { error: r.error };
   profilesChanged();
+  syncProfileLaunchers();
   return { ok: true };
 }
 
