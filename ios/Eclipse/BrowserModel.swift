@@ -421,6 +421,8 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
     @Published var progress = 0.0
     @Published var error: String?
     @Published var themeColor: UIColor?
+    /// The page's own background color (what WebKit shows past the page's edges).
+    @Published var pageColor: UIColor?
     /// A picture of the page, for the tab spread.
     @Published var snapshot: UIImage?
     private(set) var failedURL: URL?
@@ -456,6 +458,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
         webView.publisher(for: \.isLoading).assign(to: &$isLoading)
         webView.publisher(for: \.estimatedProgress).assign(to: &$progress)
         webView.publisher(for: \.themeColor).assign(to: &$themeColor)
+        webView.publisher(for: \.underPageBackgroundColor).map { color -> UIColor? in color }.assign(to: &$pageColor)
 
         // History: remember each page, and its title once it arrives.
         webView.publisher(for: \.url)
@@ -564,6 +567,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webView.scrollView.refreshControl?.endRefreshing()
+        pageColor = webView.underPageBackgroundColor
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.captureSnapshot() }
     }
 

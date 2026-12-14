@@ -51,9 +51,12 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
   comes back.
 - On a new tab, the capsule sits in the middle as the search field, with your favorites beneath it.
 - **iPhone Duo:** like the system bars, the dock stands on the side of the outer display, and of the inner
-  display in landscape (back, search, star, tab dots, library, top to bottom). Tap the magnifying glass to
-  type an address in the usual capsule above the keyboard. While the phone is partly folded, the dock and
-  its panels stay on one side of the fold. On other iPhones and iPads nothing changes.
+  display in landscape (back, search, star, tab dots, library, top to bottom). It sits in the system's side
+  column, below the status bar, and stays out there since it covers nothing; the column takes the page's
+  color. Tap the magnifying glass to type an address in the usual capsule above the keyboard. While the
+  phone is partly folded, the dock and its panels stay on one side of the fold. On other iPhones and iPads
+  nothing changes.
+- The status bar's area takes the page's color, with status text that shows up on it.
 - Tap the address to type. Suggestions from your history and bookmarks appear as you type.
 - **Tabs:** tap the dots to see every tab as a picture of its page (with a + for a new tab), or swipe
   sideways on the capsule to switch tabs.
@@ -183,8 +186,8 @@ or a connected iPhone and press **Run** (⌘R).
 - A free Apple ID can install the app on your own iPhone, but the install expires after 7 days.
 - Sharing it through TestFlight or the App Store needs a paid Apple Developer account.
 
-> This iOS code was written on a machine without Xcode, so it has **not been compiled yet**. If Xcode reports
-> errors on the first build, they should be small; paste them back to Claude to fix.
+> This iOS code is written on a machine without Xcode, so changes aren't compiled before they're pushed. If
+> Xcode reports errors, paste them back to Claude to fix.
 
 ## Customizing
 
@@ -225,7 +228,8 @@ ios/
   Eclipse/EclipseApp.swift
   Eclipse/BrowserModel.swift  tabs, navigation, bookmarks
   Eclipse/ContentView.swift   the browser screen and the dock
-  Eclipse/Fold.swift          where the dock goes on iPhone Duo (side, fold, cameras)
+  Eclipse/Fold.swift          where the dock goes on iPhone Duo (side column, fold, cameras)
+  Eclipse/StatusBar.swift     status bar text color, to match the page's color behind it
   Eclipse/Panels.swift        suggestions, tab spread, library
   Eclipse/Pages.swift         start page and error page
   Eclipse/Downloads.swift     downloads

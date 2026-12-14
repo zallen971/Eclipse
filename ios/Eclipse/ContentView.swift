@@ -12,7 +12,10 @@ import QuickLook
 // it when the capsule is in the middle.
 // On iPhone Duo the dock moves to the side of the outer display, and of the inner display in
 // landscape, like the system bars there, and keeps out of the fold (see DockPlacement in Fold.swift).
-// Typing an address still uses the horizontal capsule above the keyboard.
+// When the system's side column (status bar, Dynamic Island) has room, the dock sits in it, below
+// the status bar, and stays out (it no longer covers the page). Typing an address still uses the
+// horizontal capsule above the keyboard.
+// The status bar's area, and that column, take the page's color.
 
 struct ContentView: View {
     @StateObject private var model = BrowserModel()
@@ -70,6 +73,8 @@ struct BrowserScreen: View {
     @State private var ringVisible = false
     /// Search was tapped in the side dock: show the horizontal capsule so its field can take the cursor.
     @State private var typingFromSide = false
+    /// The whole display (iPhone Duo's side column is outside this view).
+    @State private var screen = ScreenInfo()
     @Environment(\.colorScheme) private var colorScheme
 
     private var editing: Bool { focus == .address }
@@ -86,8 +91,9 @@ struct BrowserScreen: View {
 
     var body: some View {
         GeometryReader { geo in
-            let m = mode
-            let place = DockPlacement(geo)
+            let place = DockPlacement(geo, screen: screen)
+            // In the system's column the dock covers nothing, so it doesn't rest.
+            let m = place.inColumn && mode == .rest ? .bottom : mode
             let centerY = geo.size.height * DockMetrics.centerAt
             ZStack {
                 page(topInset: centerY + DockMetrics.centerHeight + 28, bottomInset: geo.safeAreaInsets.bottom)
@@ -132,6 +138,8 @@ struct BrowserScreen: View {
         }
         .ignoresSafeArea(.keyboard) // the dock moves above the keyboard itself, only when it should
         .background(pageBackground.ignoresSafeArea())
+        .background(ScreenReader(info: $screen))
+        .onChange(of: statusBarStyle, initial: true) { _, style in StatusBar.set(style) }
         .onChange(of: focus) { _, newValue in
             if newValue == .address {
                 panel = nil
@@ -175,10 +183,21 @@ struct BrowserScreen: View {
 
     // MARK: The page
 
-    /// The status bar area takes the site's color (or the page background).
+    /// The color of the status bar's area (and iPhone Duo's side column): the site's color, or else
+    /// the page's own background. nil: the start page or an error, which use the window color.
+    private var barColor: UIColor? {
+        if tab.isStartPage || tab.error != nil { return nil }
+        return tab.themeColor ?? tab.pageColor
+    }
+
     private var pageBackground: Color {
-        if let c = tab.themeColor { return Color(uiColor: c) }
-        return DockColors.window
+        barColor.map { Color(uiColor: $0) } ?? DockColors.window
+    }
+
+    /// Status bar text that shows up on that color.
+    private var statusBarStyle: UIStatusBarStyle {
+        guard let barColor, let dark = DockColors.isDark(barColor) else { return .default }
+        return dark ? .lightContent : .darkContent
     }
 
     private func page(topInset: CGFloat, bottomInset: CGFloat) -> some View {
@@ -241,13 +260,16 @@ struct BrowserScreen: View {
         let keyboardTop = geo.size.height + geo.safeAreaInsets.bottom - keyboardOverlap
         let room = min(place.along.upperBound, keyboardTop - 8) - place.along.lowerBound - 16
         let panelWidth = max(200, min(place.sideRoom - DockMetrics.capsuleHeight - DockMetrics.panelGap - 30, DockMetrics.maxWidth))
+        // In the system's column: centered in it, just past this view's edge.
+        let intoColumn = place.inColumn ? (place.column + DockMetrics.capsuleHeight) / 2 : 0
         return HStack(spacing: DockMetrics.panelGap) {
             if leading { sideCapsule(edge: edge) }
             panelView(room: room, width: panelWidth, below: false, edge: edge)
             if !leading { sideCapsule(edge: edge) }
         }
-        .padding(leading ? .leading : .trailing, 10)
+        .padding(leading ? .leading : .trailing, place.inColumn ? 0 : 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leading ? .leading : .trailing)
+        .offset(x: leading ? -intoColumn : intoColumn)
         .alongside(place.along)
         .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.6, anchor: leading ? .leading : .trailing)),
                                 removal: .opacity.combined(with: .scale(scale: 0.4, anchor: leading ? .leading : .trailing))))
@@ -655,6 +677,15 @@ enum DockColors {
 
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
         Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })
+    }
+
+    /// Whether a color is dark enough for light text on it (nil if it can't be read as RGB).
+    static func isDark(_ color: UIColor) -> Bool? {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
+        func lin(_ c: CGFloat) -> CGFloat { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        // Below this luminance, white text has more contrast than black.
+        return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b) < 0.179
     }
 
     /// Use the site's brand color only if it stands out against the capsule; otherwise ink.

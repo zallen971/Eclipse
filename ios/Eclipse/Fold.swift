@@ -8,8 +8,51 @@ import SwiftUI
 // folded, or under a camera. The display describes these areas as reserved regions
 // (iOS 27.1 and later): "division" for the fold, "occlusion" for cameras.
 //
+// The system's own controls (Dynamic Island, status bar) sit in a column on that side, outside
+// the safe area the browser's view fills. Apple puts apps' toolbars in that column, below the
+// status bar, so the side dock goes there too when it fits, and the column takes the page's color.
+// The browser's view can't see past its safe area, so ScreenReader reads the whole display.
+//
 // On every other device, and before iOS 27.1, there are no regions to read, so this gives the
 // usual layout: the dock at the bottom, across the whole width.
+
+/// The whole display: where it is, its reserved regions and the status bar, in global coordinates.
+struct ScreenInfo: Equatable {
+    struct Fold: Equatable { var frame: CGRect; var active: Bool }
+    var frame: CGRect = .zero
+    var folds: [Fold] = []
+    var covers: [CGRect] = []
+    var statusBar: CGRect = .zero
+
+    init() {}
+
+    @MainActor init(_ geo: GeometryProxy) {
+        frame = geo.frame(in: .global)
+        let (x, y) = (frame.minX, frame.minY)
+        if #available(iOS 27.1, *) {
+            folds = geo.reservedRegions(kind: .division, options: .includeInactive)
+                .map { Fold(frame: $0.frame.offsetBy(dx: x, dy: y), active: $0.isActive) }
+            covers = geo.reservedRegions(kind: .occlusion).map { $0.frame.offsetBy(dx: x, dy: y) }
+        }
+        let scene = UIApplication.shared.connectedScenes.first { $0 is UIWindowScene } as? UIWindowScene
+        statusBar = scene?.statusBarManager?.statusBarFrame ?? .zero
+    }
+}
+
+/// Reads the whole display into `info` (put it in a background: it covers the screen, safe areas too).
+struct ScreenReader: View {
+    @Binding var info: ScreenInfo
+
+    var body: some View {
+        GeometryReader { geo in
+            let now = ScreenInfo(geo)
+            Color.clear
+                .onAppear { info = now }
+                .onChange(of: now) { _, new in info = new }
+        }
+        .ignoresSafeArea()
+    }
+}
 
 struct DockPlacement: Equatable {
     /// The edge the dock sits on, like the system bars on iPhone Duo. nil: at the bottom, as usual.
@@ -25,8 +68,13 @@ struct DockPlacement: Equatable {
     var foldBottom: CGFloat?
     /// The width of the side of the display the side dock is on (the whole width unless folded like a book).
     var sideRoom: CGFloat
+    /// The width of the system's column on the dock's edge, outside this view (0 if there is none).
+    var column: CGFloat
+    /// The side dock sits in that column, rather than floating over the page.
+    var inColumn: Bool { edge != nil && column >= DockMetrics.capsuleHeight + 4 }
 
-    @MainActor init(_ geo: GeometryProxy) {
+    /// `screen`: the whole display, from ScreenReader (until it has been read, only this view's own regions are used).
+    @MainActor init(_ geo: GeometryProxy, screen: ScreenInfo) {
         let w = max(0, geo.size.width), h = max(0, geo.size.height)
         edge = nil
         across = 0...w
@@ -34,9 +82,21 @@ struct DockPlacement: Equatable {
         foldTop = nil
         foldBottom = nil
         sideRoom = w
+        column = 0
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
 
-        let (folds, covers) = Self.regions(geo)
+        // The display's regions in this view's coordinates, and the room between this view and the display's edges.
+        let local = geo.frame(in: .global)
+        let shift = { (r: CGRect) in r.offsetBy(dx: -local.minX, dy: -local.minY) }
+        var folds = screen.folds.map { (frame: shift($0.frame), active: $0.active) }
+        var covers = screen.covers.map(shift)
+        var leadingRoom = max(0, local.minX - screen.frame.minX)
+        var trailingRoom = max(0, screen.frame.maxX - local.maxX)
+        if screen.frame.isEmpty {
+            (folds, covers) = Self.regions(geo)
+            leadingRoom = geo.safeAreaInsets.leading
+            trailingRoom = geo.safeAreaInsets.trailing
+        }
         // A camera in a corner of the display: the outer display of iPhone Duo. (On other iPhones the
         // Dynamic Island is centered along an edge, and the iPad's window controls are excluded above.)
         let camera = covers.first { abs($0.midX - w / 2) > w / 4 && abs($0.midY - h / 2) > h / 4 }
@@ -46,8 +106,9 @@ struct DockPlacement: Equatable {
             if let camera {
                 edge = camera.midX < w / 2 ? .leading : .trailing      // the side the controls line up with
             } else {
-                edge = geo.safeAreaInsets.leading > geo.safeAreaInsets.trailing ? .leading : .trailing
+                edge = leadingRoom > trailingRoom ? .leading : .trailing
             }
+            column = edge == .leading ? leadingRoom : trailingRoom
         }
 
         // The fold, while the phone is partly folded.
@@ -65,13 +126,18 @@ struct DockPlacement: Equatable {
             }
         }
 
-        // Keep the side dock clear of cameras on its edge, and of a fold across the display.
+        // Keep the side dock clear of cameras on its edge (and, in the column, of the status bar below
+        // them), and of a fold across the display.
         if let edge {
-            let strip = edge == .leading ? CGRect(x: 0, y: 0, width: 90, height: h)
-                                         : CGRect(x: w - 90, y: 0, width: 90, height: h)
+            let strip = edge == .leading ? CGRect(x: -column, y: 0, width: 90 + column, height: h)
+                                         : CGRect(x: w - 90, y: 0, width: 90 + column, height: h)
             var top: CGFloat = 0, bottom = h
             for cover in covers where cover.intersects(strip) {
                 if cover.midY < h / 2 { top = max(top, cover.maxY) } else { bottom = min(bottom, cover.minY) }
+            }
+            let statusBar = shift(screen.statusBar)
+            if inColumn, statusBar.height > statusBar.width, statusBar.intersects(strip), statusBar.midY < h / 2 {
+                top = max(top, statusBar.maxY + 8)
             }
             if let foldBottom { top = max(top, foldBottom) }
             along = min(top, h)...max(min(top, h), bottom)
