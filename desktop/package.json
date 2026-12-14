@@ -1,7 +1,7 @@
 {
   "name": "eclipse-browser",
   "productName": "Eclipse",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "A simple tabbed web browser built on Electron (Chromium).",
   "homepage": "https://github.com/zallen971/Eclipse",
   "main": "main.js",

@@ -131,6 +131,11 @@ button.icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor;
 @keyframes pulse { to { opacity: .15; } }
 .dot.active { width: 26px; }
 .dot.active::before { width: 18px; background: var(--site); opacity: 1; }
+/* Moving a tab: the dragged dot or picture is lifted while the others make room. */
+.reordering, .reordering * { cursor: grabbing !important; }
+.dot.dragging::before { opacity: 1; transform: scale(1.35); }
+.card.dragging { opacity: .6; }
+.card.dragging .shot { transform: scale(.95); }
 
 /* ---- Editing and new tab ---- */
 #capsule.editing #nav, body[data-mode="center"] #nav,

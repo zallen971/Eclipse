@@ -20,6 +20,9 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
   Hover a dot to preview its name, click to switch, middle-click to close, right-click for more.
 - **Tab spread:** rest the pointer on the dots and every tab fans out above the capsule as a picture of
   its page. Click one to switch, middle-click to close. Ctrl+Tab shows the spread briefly as you cycle.
+- **Moving tabs (desktop):** drag a dot along the dock, or a picture in the tab spread, to put that tab
+  somewhere else; the others make room as you go. Or use Navigate › Move Tab Left / Move Tab Right
+  (Ctrl+Shift+PageUp / PageDown, on a Mac too), or right-click a dot.
 - **Suggestions as you type:** pages you have visited and your favorites appear under the address as you
   type, best match first. Arrow keys pick one, Enter opens it. History stays on your computer (unless you
   turn on sync); clear it from **History → Clear Browsing Data…** (Ctrl/Cmd+Shift+Delete).
@@ -166,8 +169,10 @@ right-click menu.
 
 **Updates (desktop).** Eclipse checks for a new version shortly after it starts and every 6 hours, downloads
 it in the background, and asks whether to restart now; otherwise it updates the next time you quit (Windows and
-the Linux AppImage) or asks again next time. Turn automatic downloading off in Settings › About, which also
-has **Check for updates**. On a Mac, because the app isn't signed with an Apple Developer ID (macOS's own
+the Linux AppImage) or asks again next time. To check right away, choose **Check for Updates…**: in the
+Eclipse menu on a Mac, the Help menu on Windows and Linux, or the dock's ⋯ menu. It says whether you're up to
+date, offers a newer version, or says what went wrong. Settings › About shows the same, with a switch to turn
+automatic downloading off. On a Mac, because the app isn't signed with an Apple Developer ID (macOS's own
 updater only installs signed apps), Eclipse downloads the new `.dmg` itself, checks it against the SHA-256
 checksum GitHub lists for it, and on restart replaces the app with the new one and opens it; if it can't
 replace the app (for example, it's somewhere Eclipse can't write), it opens the `.dmg` for you to drag Eclipse
@@ -187,7 +192,7 @@ Desktop shortcuts (Cmd on Mac, Ctrl elsewhere): **T** new tab · **W** close tab
 **R** reload · **D** bookmark · **F** find · **G / Shift+G** next/previous match · **+ / − / 0** zoom ·
 **Ctrl+Tab** next tab · **Alt+←/→** (Mac: **Cmd+[ / ]**) back/forward · **Shift+Delete** clear browsing data ·
 **Shift+O** bookmarks · **Ctrl+J** (Mac: **Cmd+Shift+J**) downloads · **,** settings · **Shift+N** private window ·
-**P** print · **Shift+P** save as PDF.
+**P** print · **Shift+P** save as PDF · **Ctrl+Shift+PageUp / PageDown** move tab left/right.
 
 **About extensions.** Support comes from the open-source (MIT) libraries
 [electron-chrome-extensions](https://github.com/samuelmaddock/electron-browser-shell) and electron-chrome-web-store.
@@ -224,9 +229,9 @@ npm start          # run the browser
 electron-builder can only make each OS's installer on that OS (a Mac app must be built on a Mac).
 
 ```bash
-npm run dist:win     # on Windows → dist/Eclipse-Setup-0.3.0.exe
-npm run dist:mac     # on a Mac   → dist/Eclipse-0.3.0.dmg
-npm run dist:linux   # on Linux   → dist/Eclipse-0.3.0.AppImage and .deb
+npm run dist:win     # on Windows → dist/Eclipse-Setup-0.3.1.exe
+npm run dist:mac     # on a Mac   → dist/Eclipse-0.3.1.dmg
+npm run dist:linux   # on Linux   → dist/Eclipse-0.3.1.AppImage and .deb
 ```
 
 **Without owning all three computers:** the included workflow `.github/workflows/build-desktop.yml` builds all

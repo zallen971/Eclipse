@@ -397,6 +397,7 @@ const dock = {
   mode: null,         // what the UI is showing
   boundsMode: 'rest', // what the view's bounds currently fit
   editing: false,     // the address field has focus
+  dragging: false,    // a tab is being dragged to a new place in the dock or tab spread
   near: false,        // the cursor is close to the dock
   peekUntil: 0,
   menuOpen: false,
@@ -438,7 +439,7 @@ function desiredDockMode() {
   const tab = getTab();
   if (!tab) return 'rest';
   if (isNewTabPage(tab)) return 'center';
-  if (dock.editing || dock.finding || dock.panel > 0 || dock.near || dock.menuOpen || dock.popup
+  if (dock.editing || dock.finding || dock.panel > 0 || dock.near || dock.menuOpen || dock.popup || dock.dragging
     || Date.now() < dock.peekUntil) return 'bottom';
   if (isErrorPage(tab)) return 'bottom';
   return 'rest';
@@ -477,6 +478,7 @@ function setDockBounds(mode) {
 // inside the view, so hover states go wrong until the mouse moves. Tell it where the pointer is now.
 function resyncPointer() {
   if (!win || !uiView || dock.mode === 'rest' || dock.mode === 'hidden') return;
+  if (dock.dragging) return; // a move without the button held would end the drag of a tab
   const p = screen.getCursorScreenPoint();
   const b = win.getContentBounds();
   const v = uiView.getBounds();
@@ -710,6 +712,7 @@ function showPageMenu() {
       ...(site && !b.allowed ? [{ label: `${b.count.toLocaleString()} blocked on this page`, enabled: false }] : []),
     ] : [{ label: 'Ad and Tracker Blocking Is Off…', click: () => openSettings('privacy') }]),
     { type: 'separator' },
+    ...(PRIVATE ? [] : [{ label: 'Check for Updates…', click: checkForUpdatesNow }]),
     { label: PRIVATE ? 'Settings (Private Window)' : 'Settings', click: () => openSettings() },
   ]).popup({ window: win, callback: () => { dock.menuOpen = false; updateDock(); } });
 }
@@ -741,6 +744,51 @@ function setupUpdates() {
       },
     });
   } catch (err) { console.error('Updates couldn’t start:', err.message); }
+}
+// Help › Check for Updates… (the app menu on a Mac, and the dock's menu): check now and say what happened.
+const RELEASES_URL = `https://github.com/${UPDATE_REPO.owner}/${UPDATE_REPO.repo}/releases/latest`;
+let checkingNow = false;
+async function checkForUpdatesNow() {
+  if (checkingNow) return;
+  const box = (o) => dialog.showMessageBox(win, { type: 'info', buttons: ['OK'], defaultId: 0, ...o });
+  if (!updater) {
+    const why = updateState().why;
+    if (why === 'package') {
+      const { response } = await box({ buttons: ['Open Download Page', 'OK'], cancelId: 1, message: 'Check for updates with your system’s software updater',
+        detail: `This copy of Eclipse was installed from a .deb package, so it doesn’t update itself. You have ${app.getVersion()}; the newest version is on the download page.` });
+      if (response === 0) shell.openExternal(RELEASES_URL);
+    } else {
+      await box({ message: 'Updates aren’t available here', detail: why === 'dev' ? 'Only the installed app updates itself (not one started with npm start).' : 'Eclipse can’t update itself on this computer.' });
+    }
+    return;
+  }
+  let st = updater.state();
+  if (!['ready', 'downloading'].includes(st.status)) {
+    checkingNow = true;
+    try { await updater.check(); } finally { checkingNow = false; }
+    st = updater.state();
+  }
+  switch (st.status) {
+    case 'none':
+      return box({ message: 'Eclipse is up to date', detail: `You have the newest version, ${st.current}.` });
+    case 'available': {
+      const { response } = await box({ buttons: ['Download', 'Later'], cancelId: 1, message: `Eclipse ${st.version} is available`,
+        detail: `You have ${st.current}. Download it now? You’ll be asked to restart when it’s ready.` });
+      if (response === 0) updater.download();
+      return;
+    }
+    case 'downloading':
+      return box({ message: `Downloading Eclipse ${st.version}…`, detail: `You’ll be asked to restart when it’s ready. Settings › About shows its progress.` });
+    case 'ready': {
+      const { response } = await box({ buttons: ['Restart Now', 'Later'], cancelId: 1, message: `Eclipse ${st.version} is ready`, detail: 'Restart to finish updating. Your tabs will close.' });
+      if (response === 0) updater.restart();
+      return;
+    }
+    case 'error':
+      return box({ type: 'warning', message: 'Couldn’t check for updates', detail: `${st.error || 'Something went wrong.'}\n\nCheck your internet connection and try again.` });
+    default:
+      return box({ message: 'Couldn’t check for updates', detail: 'Try again in a moment.' });
+  }
 }
 // ECLIPSE_UPDATE_TEST_URL: test updates from a server on this computer (only localhost is accepted).
 function testUpdateFeed() {
@@ -1371,6 +1419,21 @@ function reloadTab(ignoreCache = false) {
   else wc.reload();
 }
 
+// Move a tab to another place in the row (dragged in the dock or the tab spread, or by the menu).
+function moveTab(id, to) {
+  const from = tabs.findIndex((t) => t.id === id);
+  if (from < 0 || !Number.isInteger(to)) return;
+  to = Math.max(0, Math.min(tabs.length - 1, to));
+  if (to === from) return;
+  const [tab] = tabs.splice(from, 1);
+  tabs.splice(to, 0, tab);
+  pushState();
+}
+function moveTabBy(step, id = activeId) {
+  const i = tabs.findIndex((t) => t.id === id);
+  if (i >= 0) moveTab(id, i + step);
+}
+
 function cycleTab(step) {
   if (tabs.length < 2) return;
   const i = tabs.findIndex((t) => t.id === activeId);
@@ -1714,6 +1777,8 @@ ipcMain.on('ui', (event, action, arg) => {
     case 'closeTab': closeTab(Number(arg) || activeId); break;
     case 'switchTab': switchTab(Number(arg)); break;
     case 'tabMenu': showTabMenu(Number(arg)); break;
+    case 'moveTab': moveTab(Number(arg?.id), Number(arg?.to)); break;
+    case 'tabDragging': dock.dragging = !!arg; updateDock(); break;
     case 'toggleBookmark': toggleBookmark(); break;
     case 'focusPage': wc?.focus(); break;
     case 'editing': dock.editing = !!arg; updateDock(); break;
@@ -1906,7 +1971,11 @@ async function removeProfile(id) {
 function showTabMenu(id) {
   if (!getTab(id)) return;
   dock.menuOpen = true;
+  const i = tabs.findIndex((t) => t.id === id);
   Menu.buildFromTemplate([
+    { label: 'Move Tab Left', enabled: i > 0, click: () => moveTabBy(-1, id) },
+    { label: 'Move Tab Right', enabled: i < tabs.length - 1, click: () => moveTabBy(1, id) },
+    { type: 'separator' },
     { label: 'Close Tab', click: () => closeTab(id) },
     { label: 'Close Other Tabs', enabled: tabs.length > 1, click: () => closeOtherTabs(id) },
   ]).popup({ callback: () => { dock.menuOpen = false; updateDock(); } });
@@ -1963,7 +2032,9 @@ function buildMenu() {
     ...(IS_MAC ? [{
       role: 'appMenu',
       submenu: [
-        { role: 'about' }, { type: 'separator' },
+        { role: 'about' },
+        ...(PRIVATE ? [] : [{ id: 'check-updates', label: 'Check for Updates…', click: checkForUpdatesNow }]),
+        { type: 'separator' },
         { id: 'settings', label: 'Settings…', accelerator: 'Cmd+,', click: () => openSettings() },
         { type: 'separator' }, { role: 'services' }, { type: 'separator' },
         { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' },
@@ -2025,6 +2096,8 @@ function buildMenu() {
         { type: 'separator' },
         { id: 'next-tab', label: 'Next Tab', accelerator: 'Ctrl+Tab', click: () => cycleTab(1) },
         { label: 'Previous Tab', accelerator: 'Ctrl+Shift+Tab', click: () => cycleTab(-1) },
+        { id: 'move-tab-left', label: 'Move Tab Left', accelerator: 'Ctrl+Shift+PageUp', click: () => moveTabBy(-1) },
+        { id: 'move-tab-right', label: 'Move Tab Right', accelerator: 'Ctrl+Shift+PageDown', click: () => moveTabBy(1) },
       ],
     },
     {
@@ -2042,6 +2115,10 @@ function buildMenu() {
     },
     ...(PRIVATE ? [] : [{ label: 'Profiles', submenu: profileMenuItems() }]),
     ...(IS_MAC ? [{ role: 'windowMenu' }] : []),
+    ...(IS_MAC || PRIVATE ? [] : [{ label: 'Help', submenu: [
+      { id: 'check-updates', label: 'Check for Updates…', click: checkForUpdatesNow },
+      { label: `About ${APP_NAME}`, click: () => openSettings('about') },
+    ] }]),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }

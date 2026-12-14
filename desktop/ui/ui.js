@@ -248,10 +248,11 @@ function spreadWanted() { return dotsEl.matches(':hover') || panelEl.matches(':h
 dotsEl.addEventListener('mouseenter', () => {
   clearTimeout(spreadTimer);
   if (panel && panel !== 'spread') return;
-  spreadTimer = setTimeout(() => openPanel('spread'), 260);
+  spreadTimer = setTimeout(() => { if (!dragging?.moved) openPanel('spread'); }, 260);
 });
 const leaveSpread = () => {
   clearTimeout(spreadTimer);
+  if (dragging) return; // a tab is being moved: the spread stays open
   spreadTimer = setTimeout(() => { if (panel === 'spread' && !spreadWanted()) closePanel('spread'); }, 380);
 };
 dotsEl.addEventListener('mouseleave', leaveSpread);
@@ -267,14 +268,72 @@ function leaveSpreadAfter(ms) {
   spreadTimer = setTimeout(() => { if (panel === 'spread' && !spreadWanted()) closePanel('spread'); }, ms);
 }
 
+// ---- Moving tabs: drag a dot in the dock, or a picture in the tab spread ----
+// The row reorders live under the pointer; when it's let go, main.js gets the tab's new place.
+let dragging = null; // { box, item, id, x, y, moved }
+function reorderable(box, selector) {
+  box.addEventListener('pointerdown', (e) => {
+    const item = e.target.closest(selector);
+    if (e.button !== 0 || !item || e.target.closest('.x')) return;
+    dragging = { box, item, id: Number(item.dataset.id), x: e.clientX, y: e.clientY, moved: false, pointer: e.pointerId };
+  });
+  box.addEventListener('pointermove', (e) => {
+    const d = dragging;
+    if (!d || d.box !== box) return;
+    if (!d.moved) {
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5) return;
+      d.moved = true;
+      if (box === dotsEl) clearTimeout(spreadTimer); // don't open the spread (and grow the dock) mid-drag
+      send('tabDragging', true);
+      box.setPointerCapture(d.pointer);
+      box.classList.add('reordering');
+      d.item.classList.add('dragging');
+    }
+    // Its place: after every other item that comes before the pointer (rows above, or to its left).
+    const others = [...box.querySelectorAll(selector)].filter((n) => n !== d.item);
+    const before = others.filter((n) => {
+      const r = n.getBoundingClientRect();
+      if (r.bottom < e.clientY) return true;
+      return r.top <= e.clientY + r.height / 2 && r.bottom >= e.clientY - r.height / 2 && r.left + r.width / 2 < e.clientX;
+    }).length;
+    const ref = others[before] || null;
+    if (d.item.nextElementSibling !== ref || (!ref && box.lastElementChild !== d.item)) box.insertBefore(d.item, ref);
+  });
+  const end = (e) => {
+    const d = dragging;
+    if (!d || d.box !== box) return;
+    dragging = null;
+    if (!d.moved) return;
+    box.classList.remove('reordering');
+    d.item.classList.remove('dragging');
+    send('tabDragging', false);
+    if (box.hasPointerCapture(d.pointer)) box.releasePointerCapture(d.pointer);
+    // The click that ends a drag (if one comes, right after) doesn't switch tabs.
+    const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+    window.addEventListener('click', swallow, { capture: true, once: true });
+    setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
+    const to = [...box.querySelectorAll(selector)].indexOf(d.item);
+    if (e.type === 'pointerup') send('moveTab', { id: d.id, to }); else render(lastState); // cancelled: put it back
+    if (box === dotsEl && !spreadWanted()) leaveSpread();
+  };
+  box.addEventListener('pointerup', end);
+  box.addEventListener('pointercancel', end);
+}
+
+reorderable(dotsEl, '.dot');
+reorderable($('spread'), '.card');
+const dotsOrderChanged = (state) => [...dotsEl.children].map((n) => Number(n.dataset.id)).join() !== state.tabs.map((t) => t.id).join();
+
 function renderSpread() {
   const state = lastState;
   if (!state) return;
   const box = $('spread');
+  if (dragging?.moved && dragging.box === box) return; // don't redraw under a tab being moved
   box.style.setProperty('--cols', Math.min(4, Math.max(1, state.tabs.length)));
   box.replaceChildren(...state.tabs.map((t) => {
     const name = t.url ? siteName(t.url) : 'New tab';
     const card = el('div', 'card' + (t.id === state.activeId ? ' active' : ''));
+    card.dataset.id = t.id;
     card.tabIndex = 0;
     card.role = 'button';
     card.setAttribute('aria-label', t.title);
@@ -775,6 +834,7 @@ function render(state) {
   const dots = state.tabs.map((t) => {
     const dot = el('button', 'dot' + (t.id === state.activeId ? ' active' : '') + (t.loading ? ' loading' : ''));
     dot.role = 'tab';
+    dot.dataset.id = t.id;
     dot.setAttribute('aria-label', t.title);
     dot.setAttribute('aria-selected', String(t.id === state.activeId));
     dot.onclick = () => send('switchTab', t.id);
@@ -788,7 +848,8 @@ function render(state) {
     dot.onmouseleave = () => { previewing = false; showActiveSite(); };
     return dot;
   });
-  if (!dotsEl.querySelector('.dot:hover')) dotsEl.replaceChildren(...dots);
+  if (dragging?.moved && dragging.box === dotsEl) { /* a dot is being moved: redraw when it's let go */ }
+  else if (!dotsEl.querySelector('.dot:hover') || dotsOrderChanged(state)) dotsEl.replaceChildren(...dots);
   else previewing = true; // keep the preview steady until the cursor leaves
   dotsEl.querySelector('.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
 

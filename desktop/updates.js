@@ -83,7 +83,13 @@ function createUpdater(o) {
     const asset = macAsset(release, arch);
     if (!asset) throw new Error(`The ${version} release has no installer for this Mac yet`);
     set({ version, checked: Date.now(), status: download ? 'downloading' : 'available', progress: 0 });
-    if (!download) return;
+    macRelease = { version, asset };
+    // The download goes on in the background, so a check answers as soon as it knows.
+    if (download) macDownload(asset).catch((err) => set({ status: 'error', error: short(err) }));
+  }
+  let macRelease = null;
+  async function macDownload(asset) {
+    set({ status: 'downloading', progress: 0 });
     const dir = path.join(o.app.getPath('userData'), 'Updates');
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, asset.name);
@@ -145,7 +151,7 @@ function createUpdater(o) {
   }
 
   async function check({ download = o.auto() } = {}) {
-    if (['checking', 'downloading'].includes(state.status)) return;
+    if (['checking', 'downloading', 'ready'].includes(state.status)) return; // busy, or already has the new version
     try {
       if (eu) { eu.autoDownload = download; await eu.checkForUpdates(); } else await macCheck(download);
     } catch (err) {
@@ -158,7 +164,7 @@ function createUpdater(o) {
   }
   async function download() {
     if (state.status !== 'available') return;
-    if (eu) { set({ status: 'downloading', progress: 0 }); eu.downloadUpdate().catch((err) => set({ status: 'error', error: short(err) })); } else await check({ download: true });
+    if (eu) { set({ status: 'downloading', progress: 0 }); eu.downloadUpdate().catch((err) => set({ status: 'error', error: short(err) })); } else if (macRelease) macDownload(macRelease.asset).catch((err) => set({ status: 'error', error: short(err) }));
   }
 
   // First check a little after starting, then every few hours.
