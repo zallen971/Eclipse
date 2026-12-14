@@ -19,7 +19,7 @@ const path = require('path');
 const fs = require('fs');
 // Chrome extension support (MIT-licensed): extension APIs, and installing from the Chrome Web Store.
 const { ElectronChromeExtensions } = require('electron-chrome-extensions');
-const { installChromeWebStore, uninstallExtension } = require('electron-chrome-web-store');
+const { installChromeWebStore, uninstallExtension, downloadExtension } = require('electron-chrome-web-store');
 
 // ---- Settings you may want to change ----------------------------------------
 const APP_NAME = 'Eclipse';
@@ -207,6 +207,8 @@ function setupSignIn() {
   session.defaultSession.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, 'signin-preload.js') });
   // The Settings page's bridge to main (it only does anything on that page).
   session.defaultSession.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, 'settings-preload.js') });
+  // Saving and filling passwords (see passwords-preload.js).
+  session.defaultSession.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, 'passwords-preload.js') });
 }
 
 // ---- Bookmarks (stored as JSON in the user's app-data folder) ---------------
@@ -642,14 +644,14 @@ function downloadAction(action, id) {
 let extensions = null; // ElectronChromeExtensions
 const extDir = () => path.join(app.getPath('userData'), 'Extensions');
 const extPrefsFile = () => path.join(app.getPath('userData'), 'extensions.json');
-let extPrefs = { disabled: [], unpacked: [] }; // unpacked: [{ id, path }]
+let extPrefs = { disabled: [], unpacked: [], changed: {} }; // unpacked: [{ id, path }]; changed: id -> when you last added, turned on or off (for sync)
 const extKnown = new Map(); // id -> { id, path, manifest, store }
 const extIcons = new Map(); // `${id}@${version}` -> data URL
 const justInstalled = new Set();
 const sessionExtensions = () => session.defaultSession.extensions || session.defaultSession;
 
 function loadExtPrefs() {
-  try { extPrefs = { disabled: [], unpacked: [], ...JSON.parse(fs.readFileSync(extPrefsFile(), 'utf8')) }; } catch {}
+  try { extPrefs = { disabled: [], unpacked: [], changed: {}, ...JSON.parse(fs.readFileSync(extPrefsFile(), 'utf8')) }; } catch {}
 }
 function saveExtPrefs() {
   fs.mkdirSync(path.dirname(extPrefsFile()), { recursive: true });
@@ -729,7 +731,7 @@ async function setupExtensions() {
       Object.assign(extKnown.get(ext.id), { path: ext.path, manifest: ext.manifest }); // e.g. updated
     }
     pushExtensions();
-    if (justInstalled.delete(ext.id)) openLibrary('extensions');
+    if (justInstalled.delete(ext.id)) { openLibrary('extensions'); syncSoon(); }
   });
   sessionExtensions().on('extension-unloaded', () => pushExtensions());
 
@@ -746,7 +748,9 @@ async function setupExtensions() {
     if (extPrefs.disabled.includes(info.id)) continue;
     try { await loadExtension(info); } catch (err) { console.error(`Could not load extension ${info.id}:`, err.message); }
   }
+  extReady = true;
   pushExtensions();
+  syncSoon(500); // catch up on extensions added or changed on other devices
 }
 
 // Before a web-store install: show what the extension will be able to do, and ask.
@@ -761,6 +765,8 @@ async function confirmInstall({ id, localizedName, manifest, icon }) {
   });
   if (response !== 1) return { action: 'deny' };
   extPrefs.disabled = extPrefs.disabled.filter((x) => x !== id);
+  extPrefs.changed[id] = Date.now();
+  syncState.extensionRemovals = syncState.extensionRemovals.filter((r) => r.id !== id);
   saveExtPrefs();
   justInstalled.add(id);
   return { action: 'allow' };
@@ -886,10 +892,12 @@ function openExtensionOptions(id) {
   if (page && sessionExtensions().getExtension(id)) newTab(`chrome-extension://${id}/${page.replace(/^\//, '')}`);
 }
 
-async function setExtensionEnabled(id, enabled) {
+async function setExtensionEnabled(id, enabled, changed = Date.now()) {
   const info = extKnown.get(id);
   if (!info) return;
   extPrefs.disabled = extPrefs.disabled.filter((x) => x !== id);
+  extPrefs.changed[id] = changed;
+  syncSoon();
   if (enabled) {
     saveExtPrefs();
     if (!sessionExtensions().getExtension(id)) {
@@ -922,10 +930,21 @@ async function removeExtension(id) {
   const { response } = await dialog.showMessageBox(win, {
     type: 'question', buttons: ['Cancel', 'Remove'], defaultId: 0, cancelId: 0,
     message: `Remove “${extensionName(info)}”?`,
-    detail: info.store ? 'It will be deleted from this browser.' : 'It will be removed from this browser. Its folder on your computer is not deleted.',
+    detail: info.store
+      ? `It will be deleted from this browser${syncState.folder && syncState.kinds.extensions ? ' and your other synced devices' : ''}.`
+      : 'It will be removed from this browser. Its folder on your computer is not deleted.',
   });
   uiView?.webContents.focus();
   if (response !== 1) return;
+  if (info.store) {
+    // Remember the removal, so sync removes it on your other devices too.
+    syncState.extensionRemovals = syncState.extensionRemovals.filter((r) => r.id !== id).concat({ id, removed: Date.now() });
+    saveSyncState();
+    syncSoon();
+  }
+  await forgetExtension(id, info);
+}
+async function forgetExtension(id, info) {
   if (info.store) {
     await uninstallExtension(id, { session: session.defaultSession, extensionsPath: extDir() }).catch((err) => console.error(err));
   } else if (sessionExtensions().getExtension(id)) {
@@ -933,9 +952,56 @@ async function removeExtension(id) {
   }
   extPrefs.disabled = extPrefs.disabled.filter((x) => x !== id);
   extPrefs.unpacked = extPrefs.unpacked.filter((u) => u.id !== id);
+  delete extPrefs.changed[id];
   saveExtPrefs();
   extKnown.delete(id);
   pushExtensions();
+}
+
+// ---- Extensions through sync ----------------------------------------------------------
+// Chrome Web Store extensions are synced by ID, with whether they're on. Another device gets
+// them from the Chrome Web Store itself. Extensions loaded from a folder aren't synced.
+let extReady = false; // installed extensions found and loaded
+const extSyncing = new Map(); // id -> when an install from sync was started (so it isn't started twice)
+function localExtensionsForSync() {
+  return [...extKnown.values()].filter((info) => info.store).map((info) => ({
+    id: info.id, name: extensionName(info), enabled: !extPrefs.disabled.includes(info.id), modified: extPrefs.changed[info.id] || 0,
+  }));
+}
+function applySyncedExtensions(list, removals) {
+  if (!extReady || !Array.isArray(list)) return; // extensions are still starting (they sync once they're ready)
+  const wanted = new Set(list.map((e) => e.id));
+  for (const e of list) {
+    const info = extKnown.get(e.id);
+    if (!info) { installFromSync(e); continue; }
+    if (!info.store || e.modified <= (extPrefs.changed[e.id] || 0)) continue;
+    const enabled = !extPrefs.disabled.includes(e.id);
+    if (enabled !== e.enabled) setExtensionEnabled(e.id, e.enabled, e.modified);
+    else { extPrefs.changed[e.id] = e.modified; saveExtPrefs(); }
+  }
+  // Removed on another device after it was last added or changed here.
+  for (const r of removals || []) {
+    const info = extKnown.get(r.id);
+    if (info?.store && !wanted.has(r.id) && r.removed >= (extPrefs.changed[r.id] || 0)) forgetExtension(r.id, info);
+  }
+}
+async function installFromSync(e) {
+  if (Date.now() - (extSyncing.get(e.id) || 0) < 10 * 60e3) return; // started already, or failed a moment ago
+  extSyncing.set(e.id, Date.now());
+  extPrefs.changed[e.id] = e.modified;
+  if (!e.enabled && !extPrefs.disabled.includes(e.id)) extPrefs.disabled.push(e.id);
+  saveExtPrefs();
+  try {
+    const dir = await downloadExtension(e.id, extDir());
+    const manifest = readManifest(dir);
+    if (!manifest) throw new Error('no manifest');
+    extKnown.set(e.id, { id: e.id, path: dir, manifest, store: true });
+    if (e.enabled) await loadExtension(extKnown.get(e.id));
+    extSyncing.delete(e.id);
+    pushExtensions();
+  } catch (err) {
+    console.error(`Could not add synced extension ${e.id}:`, err.message);
+  }
 }
 
 // For developers, or extensions that aren't in the Chrome Web Store.
@@ -1729,7 +1795,7 @@ function buildMenu() {
 // ---- Settings (settings.json; the Settings page is ui/settings.html) ---------------
 // Each setting is stored with when it last changed, so sync can tell which change is newest.
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
-const SETTING_DEFAULTS = { searchEngine: SEARCH_ENGINE, homePage: HOME_PAGE, startShows: 'bookmarks', startFolder: '' };
+const SETTING_DEFAULTS = { searchEngine: SEARCH_ENGINE, homePage: HOME_PAGE, startShows: 'bookmarks', startFolder: '', savePasswords: 'on' };
 // startFolder is a folder path as JSON, e.g. '["Work","Projects"]' (settings are stored as text).
 const parseFolder = (v) => { try { const f = JSON.parse(v); return Array.isArray(f) && f.length && f.every((n) => typeof n === 'string' && n) ? f : null; } catch { return null; } };
 const SETTING_VALID = {
@@ -1737,6 +1803,7 @@ const SETTING_VALID = {
   homePage: (v) => v === 'newtab' || /^https?:\/\/\S+$/i.test(v),
   startShows: (v) => ['bookmarks', 'folder', 'mostVisited', 'none'].includes(v),
   startFolder: (v) => v === '' || !!parseFolder(v),
+  savePasswords: (v) => v === 'on' || v === 'off',
 };
 let settings = {}; // name -> { value, modified }
 function loadSettings() {
@@ -1777,6 +1844,8 @@ function settingsPageState() {
     homePage: getSetting('homePage'),
     startShows: getSetting('startShows'),
     startFolder: parseFolder(getSetting('startFolder')),
+    savePasswords: getSetting('savePasswords'),
+    passwords: passwordsPageState(),
     folders: allFolders(),
     engines: Object.entries(SEARCH_ENGINES).map(([id, e]) => ({ id, name: e.name })),
     sync: syncPageState(),
@@ -1807,6 +1876,10 @@ ipcMain.handle('settings', async (event, action, arg) => {
     case 'syncNow': await syncNow(); return syncPageState();
     case 'syncKinds': return setSyncKinds(arg || {});
     case 'syncOff': return turnOffSync();
+    case 'passwordShow': return pwStore.find(String(arg?.origin), String(arg?.username ?? ''))?.password ?? null;
+    case 'passwordCopy': { const p = pwStore.find(String(arg?.origin), String(arg?.username ?? '')); if (p) clipboard.writeText(p.password); return !!p; }
+    case 'passwordDelete': return deletePassword(String(arg?.origin), String(arg?.username ?? ''));
+    case 'passwordNeverRemove': pwStore.removeNever(String(arg)); pushSettingsPage(); return true;
     case 'openFolder': if (syncState.folder) shell.openPath(syncState.folder); return true;
     case 'importFind': return findImportSources();
     case 'importFrom': return importFromBrowser(String(arg));
@@ -1926,11 +1999,131 @@ async function clearBrowsingData({ range = 'hour', history: clearHist, cookies, 
   return { ok: true };
 }
 
+// ---- Passwords (see passwords.js and passwords-preload.js) ----------------------------
+const Passwords = require('./passwords');
+let pwStore = null;
+function setupPasswords() {
+  // Encrypted by the operating system where it can; if it can't (a Linux desktop without a
+  // keyring), stored as plain text in the profile folder, like Chrome does there.
+  const osCrypt = safeStorage.isEncryptionAvailable();
+  pwStore = Passwords.createStore({
+    file: path.join(app.getPath('userData'), 'passwords.json'),
+    encrypt: (text) => (osCrypt ? `os:${safeStorage.encryptString(text).toString('base64')}` : `plain:${Buffer.from(text).toString('base64')}`),
+    decrypt: (secret) => {
+      if (secret?.startsWith('os:')) return safeStorage.decryptString(Buffer.from(secret.slice(3), 'base64'));
+      if (secret?.startsWith('plain:')) return Buffer.from(secret.slice(6), 'base64').toString('utf8');
+      return null;
+    },
+  });
+  pwStore.load();
+}
+// The tab a message came from, and the origin of the frame that sent it (decided here, from
+// the frame itself, never taken from the page).
+function passwordSender(event) {
+  const tab = tabs.find((t) => t.view.webContents === event.sender);
+  const origin = tab && Passwords.originOf(event.senderFrame?.url || '');
+  return origin ? { tab, origin } : null;
+}
+
+// After a sign-in: ask to save the password once the page moves on (or a few seconds later,
+// for sites that sign in without leaving the page).
+const pwPending = new Map(); // webContents id -> { origin, username, password, timer }
+const pwPrompt = { open: false };
+ipcMain.on('pw-signin', (event, data) => {
+  const from = passwordSender(event);
+  if (!from || getSetting('savePasswords') !== 'on') return;
+  const username = String(data?.username ?? '').slice(0, 1000);
+  const password = String(data?.password ?? '').slice(0, 1000);
+  if (!password || !pwStore.offerFor(from.origin, username, password)) return;
+  const wc = event.sender;
+  const old = pwPending.get(wc.id);
+  if (old) { clearTimeout(old.timer); wc.off('did-navigate', old.moved); wc.off('did-navigate-in-page', old.moved); }
+  const pending = { origin: from.origin, username, password };
+  pending.timer = setTimeout(() => offerToSave(wc), 4000);
+  pending.moved = () => offerToSave(wc);
+  wc.on('did-navigate', pending.moved);
+  wc.on('did-navigate-in-page', pending.moved);
+  pwPending.set(wc.id, pending);
+});
+async function offerToSave(wc) {
+  const p = pwPending.get(wc.id);
+  if (!p || pwPrompt.open || wc.isDestroyed()) return;
+  pwPending.delete(wc.id);
+  clearTimeout(p.timer);
+  wc.off('did-navigate', p.moved);
+  wc.off('did-navigate-in-page', p.moved);
+  const kind = pwStore.offerFor(p.origin, p.username, p.password);
+  if (!kind) return;
+  pwPrompt.open = true;
+  const host = Passwords.hostOf(p.origin);
+  const buttons = kind === 'save' ? ['Save', 'Not now', 'Never for this site'] : ['Update', 'Not now'];
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'question', buttons, defaultId: 0, cancelId: 1,
+    message: kind === 'save' ? `Save your password for ${host}?` : `Update your saved password for ${host}?`,
+    detail: `${p.username ? `User name: ${p.username}\n` : ''}${syncState.folder && syncState.kinds.passwords ? 'It will be synced to your other devices, encrypted with your sync passphrase.' : 'It is stored encrypted on this computer.'}`,
+  }).finally(() => { pwPrompt.open = false; });
+  if (response === 0) {
+    pwStore.put(p.origin, p.username, p.password);
+    syncState.passwordDeletions = syncState.passwordDeletions.filter((d) => !(d.origin === p.origin && d.username === p.username));
+    saveSyncState();
+    syncSoon();
+    pushSettingsPage();
+  } else if (response === 2) pwStore.addNever(p.origin);
+}
+
+// Clicking into a sign-in field: fill the saved password for this site. With several saved
+// for the site, a menu asks which one (unless what's typed already names one).
+ipcMain.handle('pw-fill', async (event, data) => {
+  const from = passwordSender(event);
+  if (!from) return null;
+  const list = pwStore.forOrigin(from.origin);
+  if (!list.length) return null;
+  const typed = String(data?.typed ?? '');
+  let pick = list.find((p) => typed && p.username === typed) || (list.length === 1 ? list[0] : null);
+  if (!pick) {
+    pick = await new Promise((resolve) => {
+      let chosen = null;
+      dock.menuOpen = true;
+      Menu.buildFromTemplate([
+        { label: `Saved passwords for ${Passwords.hostOf(from.origin)}`, enabled: false },
+        ...list.map((p) => ({ label: p.username || '(no user name)', click: () => { chosen = p; } })),
+      ]).popup({ window: win, callback: () => { dock.menuOpen = false; updateDock(); setTimeout(() => resolve(chosen), 0); } });
+    });
+    if (!pick) return null;
+  }
+  pwStore.markUsed(pick.origin, pick.username);
+  return { username: pick.username, password: pick.password };
+});
+
+function deletePassword(origin, username) {
+  if (!pwStore.remove(origin, username)) return false;
+  // Remember the deletion, so sync deletes it on your other devices too.
+  syncState.passwordDeletions = syncState.passwordDeletions.filter((d) => !(d.origin === origin && d.username === username))
+    .concat({ origin, username, deleted: Date.now() });
+  saveSyncState();
+  syncSoon();
+  pushSettingsPage();
+  return true;
+}
+// The Settings page gets sites and user names; a password only when you ask to see it.
+function passwordsPageState() {
+  if (!pwStore) return { items: [], never: [] };
+  return {
+    items: pwStore.all().map((p) => ({ origin: p.origin, host: Passwords.hostOf(p.origin), username: p.username, modified: p.modified }))
+      .sort((a, b) => a.host.localeCompare(b.host) || a.username.localeCompare(b.username)),
+    never: pwStore.never().map((origin) => ({ origin, host: Passwords.hostOf(origin) })),
+  };
+}
+
 // ---- Sync through a cloud folder (see sync.js) -----------------------------------------
 const Sync = require('./sync');
 const CloudFolders = require('./cloudfolders');
 const syncStateFile = () => path.join(app.getPath('userData'), 'sync.json');
-let syncState = { deviceId: '', folder: null, key: null, kinds: { bookmarks: true, history: true, settings: true }, bookmarkDeletions: [], historyClears: [], written: '' };
+const SYNC_KINDS = ['bookmarks', 'history', 'settings', 'extensions', 'passwords'];
+let syncState = {
+  deviceId: '', folder: null, key: null, kinds: Object.fromEntries(SYNC_KINDS.map((k) => [k, true])),
+  bookmarkDeletions: [], historyClears: [], extensionRemovals: [], passwordDeletions: [], written: '',
+};
 const syncRun = { busy: false, last: 0, error: null, devices: [], unreadable: 0, timer: null, soon: null };
 // Each profile syncs in its own folder inside the one you pick (see Profiles.syncFolderName); once
 // sync is on, the name is kept, so renaming the profile doesn't move it.
@@ -1939,6 +2132,9 @@ function useSyncFolderName() {
 }
 function loadSyncState() {
   try { Object.assign(syncState, JSON.parse(fs.readFileSync(syncStateFile(), 'utf8'))); } catch { /* first run */ }
+  // Kinds added in later versions start on.
+  for (const k of SYNC_KINDS) if (typeof syncState.kinds[k] !== 'boolean') syncState.kinds[k] = true;
+  for (const k of ['bookmarkDeletions', 'historyClears', 'extensionRemovals', 'passwordDeletions']) if (!Array.isArray(syncState[k])) syncState[k] = [];
   useSyncFolderName();
   if (!syncState.deviceId) { syncState.deviceId = require('crypto').randomUUID(); saveSyncState(); }
 }
@@ -1971,6 +2167,8 @@ function syncPageState() {
     error: syncRun.error,
     unreadable: syncRun.unreadable,
     device: thisDevice(),
+    counts: { bookmarks: bookmarks.length, extensions: localExtensionsForSync().length, passwords: pwStore.all().length },
+    wrote: syncRun.wrote || 0,
     devices: syncRun.devices,
     dirName: Sync.folderName(),
   };
@@ -2019,7 +2217,7 @@ async function startSyncIn({ folder, passphrase }) {
   return { ok: true };
 }
 function setSyncKinds(kinds) {
-  for (const k of ['bookmarks', 'history', 'settings']) if (typeof kinds[k] === 'boolean') syncState.kinds[k] = kinds[k];
+  for (const k of SYNC_KINDS) if (typeof kinds[k] === 'boolean') syncState.kinds[k] = kinds[k];
   syncState.written = '';
   saveSyncState();
   syncSoon(500);
@@ -2062,27 +2260,42 @@ async function syncNow() {
     if (!fs.existsSync(Sync.syncDir(syncState.folder))) throw new Error('Can’t find the sync folder. Is the cloud drive connected?');
     const { snapshots, unreadable } = Sync.readDevices(syncState.folder, key, syncState.deviceId);
     const kinds = syncState.kinds;
-    const local = { bookmarks, bookmarkDeletions: syncState.bookmarkDeletions, history, historyClears: syncState.historyClears, settings };
+    const local = {
+      bookmarks, bookmarkDeletions: syncState.bookmarkDeletions, history, historyClears: syncState.historyClears, settings,
+      extensions: localExtensionsForSync(), extensionRemovals: syncState.extensionRemovals,
+      passwords: pwStore.forSync(), passwordDeletions: syncState.passwordDeletions,
+    };
     const merged = Sync.merge(local, snapshots, kinds);
 
     if (kinds.bookmarks && bookmarkKey(merged.bookmarks) !== bookmarkKey(bookmarks)) { bookmarks = merged.bookmarks; bookmarksChanged(); }
     if (kinds.history && historyKey(merged.history) !== historyKey(history)) { history = merged.history; saveHistorySoon(); }
     if (kinds.settings && JSON.stringify(merged.settings) !== JSON.stringify(settings)) { settings = merged.settings; saveSettings(); pushSettingsPage(); refreshStartPages(); }
+    if (kinds.extensions) applySyncedExtensions(merged.extensions, merged.extensionRemovals);
+    if (kinds.passwords && pwStore.replaceFromSync(merged.passwords)) pushSettingsPage();
     syncState.bookmarkDeletions = merged.bookmarkDeletions ?? syncState.bookmarkDeletions;
     syncState.historyClears = merged.historyClears ?? syncState.historyClears;
+    syncState.extensionRemovals = merged.extensionRemovals ?? syncState.extensionRemovals;
+    syncState.passwordDeletions = merged.passwordDeletions ?? syncState.passwordDeletions;
 
     // Write our file only when what's in it would change (or once a day, to show we're here).
     const snap = Sync.snapshotFor(thisDevice(), merged, kinds);
     const content = JSON.stringify({ ...snap, updated: 0 });
     const hash = require('crypto').createHash('sha256').update(content).digest('hex');
-    const ownFile = path.join(Sync.syncDir(syncState.folder), `${syncState.deviceId}.sync`);
-    const stale = !fs.existsSync(ownFile) || Date.now() - fs.statSync(ownFile).mtimeMs > 864e5;
-    if (hash !== syncState.written || stale) { Sync.writeDevice(syncState.folder, key, snap); syncState.written = hash; }
+    // Also rewrite it if what's in the folder isn't what we last wrote (missing, half-saved, or an
+    // old copy the cloud service brought back), or it's a day old.
+    const own = hash === syncState.written ? Sync.readOwn(syncState.folder, key, syncState.deviceId) : null;
+    const ownOk = own && require('crypto').createHash('sha256').update(JSON.stringify({ ...own, updated: 0 })).digest('hex') === hash
+      && Date.now() - (Number(own.updated) || 0) < 864e5;
+    if (!ownOk) { Sync.writeDevice(syncState.folder, key, snap); syncState.written = hash; syncRun.wrote = Date.now(); }
     saveSyncState();
 
     Object.assign(syncRun, {
       last: Date.now(), error: null, unreadable,
-      devices: snapshots.map((x) => ({ name: String(x.device.name || 'Device'), platform: String(x.device.platform || ''), updated: Number(x.updated) || 0 }))
+      devices: snapshots.map((x) => ({
+        name: String(x.device.name || 'Device'), platform: String(x.device.platform || ''), updated: Number(x.updated) || 0,
+        // What that device has, so you can see it arriving.
+        counts: { bookmarks: (x.bookmarks || []).length, extensions: (x.extensions || []).length, passwords: (x.passwords || []).length },
+      }))
         .sort((a, b) => b.updated - a.updated),
     });
   } catch (err) {
@@ -2214,6 +2427,7 @@ app.whenReady().then(() => {
   app.on('will-quit', () => Profiles.markStopped(app.getPath('userData')));
   fs.watchFile(path.join(PROFILE_BASE, 'profiles.json'), { interval: 1500 }, profilesChanged);
   loadSettings();
+  setupPasswords();
   loadSyncState();
   loadBookmarks();
   loadHistory();

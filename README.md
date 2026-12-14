@@ -102,16 +102,28 @@ profile sets up sync on its own: the first profile syncs in `Eclipse Sync`, othe
 two profiles can use the same cloud folder without mixing. The iOS app has no profiles; it syncs with whichever
 profile uses `Eclipse Sync` (the first one). Code: `desktop/profiles.js`.
 
-**Sync.** Bookmarks, history (the latest 2,000 pages) and settings, between any of your computers, iPhones and
-iPads, through a folder that iCloud Drive, OneDrive, Dropbox or Google Drive already keeps the same on your
+**Passwords.** When you sign in to a site, Eclipse offers to save the password (or update it, if it changed),
+and fills it in the next time you click into that site's sign-in form; with several saved for one site, a menu asks
+which. A password is only filled on the exact site (scheme, host and port) it was saved on, and only on secure
+pages. Saved passwords are encrypted by the operating system (Keychain, Windows DPAPI, or the Linux keyring) in the
+profile's `passwords.json`; see, copy or delete them in Settings › Passwords. Desktop only for now.
+Code: `desktop/passwords.js` and `desktop/passwords-preload.js`.
+
+**Sync.** Bookmarks, history (the latest 2,000 pages), settings, extensions and passwords, between your computers
+(bookmarks, history and settings also with iPhones and iPads), through a folder that iCloud Drive, OneDrive, Dropbox or Google Drive already keeps the same on your
 devices. There is no server: each device writes its own file into `Eclipse Sync` in that folder and reads the
 others'. The files are encrypted (AES-256-GCM) with a key made from a passphrase you choose (PBKDF2-SHA256, 600,000
 rounds); the cloud service can't read them, and a forgotten passphrase can't be recovered. Removing a bookmark or
-clearing history is passed on to your other devices too. Set it up in Settings › Sync with the same folder and
+clearing history, an extension or a password is passed on to your other devices too. Extensions sync as Chrome
+Web Store IDs with whether each is on; other computers add them from the store (ones loaded from a folder don't
+sync). Settings › Sync lists each device with when it last saved and how many bookmarks, extensions and passwords
+it has, so you can see data arriving. Device files are written in place rather than replaced, which cloud drives
+(Google Drive especially) pick up more reliably, and a device rewrites its file if the copy in the folder is
+missing, damaged or out of date. Set it up in Settings › Sync with the same folder and
 passphrase on each device. On a computer, Settings › Sync finds the folders of Google Drive (the Google Drive for
 desktop app), iCloud Drive, OneDrive and Dropbox and offers each as a one-click **Use Google Drive** button (or
 **Choose a folder…** for any other). iPhone and Windows can only share iCloud Drive if iCloud for Windows is installed;
-OneDrive and Dropbox work on iPhone through their apps. Passwords, open tabs and extensions aren't synced.
+OneDrive and Dropbox work on iPhone through their apps. Open tabs aren't synced.
 Code: `desktop/sync.js` and `ios/Eclipse/Sync.swift` share one file format and must be kept in step.
 
 **Default browser (desktop).** Eclipse is listed as a web browser on Windows, macOS and Linux, so links you click
@@ -233,7 +245,9 @@ desktop/
   import.js        importing bookmarks from other browsers and bookmarks files
   profiles.js      profiles: the list, their data folders, opening one in its own window
   cloudfolders.js  finds Google Drive, iCloud Drive, OneDrive and Dropbox folders for sync
-  settings-preload.js / signin-preload.js   page scripts for the Settings page and Google sign-in
+  passwords.js     saved passwords: storage (encrypted by the OS), what to offer to save
+  settings-preload.js / signin-preload.js / passwords-preload.js
+                   page scripts for the Settings page, Google sign-in, and saving/filling passwords
   ui/index.html    the floating dock (address, tabs, buttons)
   ui/ui.js         renders the browser state, sends clicks to main.js
   ui/style.css     browser look (follows the system's light/dark mode)

@@ -86,22 +86,36 @@ function writeAtomic(file, text) {
 }
 
 // ---- Reading and writing device files ----------------------------------------------
+// Device files are written in place, not through a temporary file and a rename: cloud drives
+// (Google Drive above all) handle a plain change to a file reliably, but can miss a file that
+// is replaced by a rename. A reader that catches the file half-written can't decrypt it (the
+// encryption checks every byte) and simply tries again next time.
 function writeDevice(folder, key, snapshot) {
   fs.mkdirSync(syncDir(folder), { recursive: true });
-  writeAtomic(deviceFile(folder, snapshot.device.id), seal(key, JSON.stringify(snapshot)));
+  fs.writeFileSync(deviceFile(folder, snapshot.device.id), seal(key, JSON.stringify(snapshot)));
+}
+// This device's own file as it is in the folder now, or null if it is missing or can't be read.
+function readOwn(folder, key, ownId) {
+  try { return JSON.parse(open(key, fs.readFileSync(deviceFile(folder, ownId), 'utf8'))); } catch { return null; }
 }
 // Every other device's snapshot. Files that can't be read are counted, not fatal.
 function readDevices(folder, key, ownId) {
   const out = { snapshots: [], unreadable: 0 };
   let names = [];
   try { names = fs.readdirSync(syncDir(folder)); } catch { return out; }
+  const byDevice = new Map();
   for (const name of names) {
-    if (!name.endsWith('.sync') || name === `${ownId}.sync`) continue;
+    // Skips this device's file, and copies a cloud service made of it ("<id> (1).sync").
+    if (!name.endsWith('.sync') || name.startsWith(ownId)) continue;
     try {
       const s = JSON.parse(open(key, fs.readFileSync(path.join(syncDir(folder), name), 'utf8')));
-      if (s?.v === FORMAT && s.device?.id) out.snapshots.push(s);
+      if (s?.v !== FORMAT || !s.device?.id || s.device.id === ownId) continue;
+      // A device can have more than one file if the cloud service made a conflicting copy: use the newest.
+      const cur = byDevice.get(s.device.id);
+      if (!cur || num(s.updated) > num(cur.updated)) byDevice.set(s.device.id, s);
     } catch { out.unreadable++; }
   }
+  out.snapshots = [...byDevice.values()];
   return out;
 }
 
@@ -113,6 +127,10 @@ function readDevices(folder, key, ownId) {
 //   history            [{ url, title, visits, last }]       most recent first
 //   historyClears      [{ from, to }]                       so clearing history reaches every device
 //   settings           { name: { value, modified } }
+//   extensions         [{ id, name, enabled, modified }]    Chrome Web Store extensions (desktop only)
+//   extensionRemovals  [{ id, removed }]
+//   passwords          [{ origin, username, password, added, modified }]
+//   passwordDeletions  [{ origin, username, deleted }]
 // Every rule picks a winner the same way on every device, so all devices settle on the
 // same result whatever order they sync in.
 const num = (v) => (Number.isFinite(v) ? v : 0);
@@ -188,6 +206,62 @@ function mergeSettings(maps) {
   return out;
 }
 
+// Items with a key and a modified time, and deletions of them ("tombstones"): the newest edit
+// of each item wins, and an item is gone if it was deleted at or after its newest edit.
+// Deletions are remembered for TOMBSTONE_DAYS. `pick(a, b)` breaks ties the same way everywhere.
+function mergeKeyed(lists, deletionLists, { key, clean, deleted, pick }) {
+  const deletions = new Map();
+  for (const d of deletionLists.flat()) {
+    const k = d && key(d);
+    if (k && num(deleted(d)) > (deletions.get(k)?.t || 0)) deletions.set(k, { t: num(deleted(d)), d });
+  }
+  const best = new Map();
+  for (const raw of lists.flat()) {
+    const item = raw && clean(raw);
+    if (!item) continue;
+    const k = key(item);
+    const cur = best.get(k);
+    if (!cur || item.modified > cur.modified || (item.modified === cur.modified && pick(item, cur))) best.set(k, item);
+  }
+  const items = [...best.values()].filter((it) => !(deletions.get(key(it))?.t >= it.modified));
+  const cutoff = Date.now() - TOMBSTONE_DAYS * 864e5;
+  const kept = new Set(items.map(key));
+  const gone = [...deletions].filter(([k, { t }]) => t >= cutoff && !kept.has(k)).map(([, { d }]) => d);
+  return { items, gone };
+}
+
+const EXTENSION_ID = /^[a-p]{32}$/;
+function mergeExtensions(lists, removalLists) {
+  const { items, gone } = mergeKeyed(lists, removalLists, {
+    key: (x) => (EXTENSION_ID.test(x.id) ? x.id : ''),
+    clean: (x) => EXTENSION_ID.test(x.id) && { id: x.id, name: String(x.name || x.id).slice(0, 200), enabled: x.enabled !== false, modified: num(x.modified) },
+    deleted: (d) => d.removed,
+    pick: (a, b) => (a.enabled !== b.enabled ? a.enabled : a.name > b.name),
+  });
+  return {
+    extensions: items.sort((a, b) => (a.id < b.id ? -1 : 1)),
+    extensionRemovals: gone.map((d) => ({ id: d.id, removed: num(d.removed) })),
+  };
+}
+
+// A saved password is for one origin (https://example.com) and one user name there.
+const passwordKey = (p) => (typeof p.origin === 'string' && /^https?:\/\/[^/]+$/.test(p.origin) ? `${p.origin}\u0000${p.username ?? ''}` : '');
+function mergePasswords(lists, deletionLists) {
+  const { items, gone } = mergeKeyed(lists, deletionLists, {
+    key: passwordKey,
+    clean: (p) => passwordKey(p) && typeof p.password === 'string' && {
+      origin: p.origin, username: String(p.username ?? '').slice(0, 1000), password: p.password.slice(0, 1000),
+      added: num(p.added), modified: num(p.modified),
+    },
+    deleted: (d) => d.deleted,
+    pick: (a, b) => a.password > b.password,
+  });
+  return {
+    passwords: items.sort((a, b) => (a.origin < b.origin ? -1 : a.origin > b.origin ? 1 : a.username < b.username ? -1 : 1)),
+    passwordDeletions: gone.map((d) => ({ origin: d.origin, username: String(d.username ?? ''), deleted: num(d.deleted) })),
+  };
+}
+
 // Merges this device's data with the other devices' snapshots. `kinds` says what is
 // synced; what isn't is left exactly as it is here.
 function merge(local, snapshots, kinds) {
@@ -200,6 +274,8 @@ function merge(local, snapshots, kinds) {
     out.history = mergeHistory(all.map((s) => s.history || []), out.historyClears, Math.max(local.history?.length || 0, SYNC_HISTORY_LIMIT));
   }
   if (kinds.settings) out.settings = mergeSettings(all.map((s) => s.settings));
+  if (kinds.extensions) Object.assign(out, mergeExtensions(all.map((s) => s.extensions || []), all.map((s) => s.extensionRemovals || [])));
+  if (kinds.passwords) Object.assign(out, mergePasswords(all.map((s) => s.passwords || []), all.map((s) => s.passwordDeletions || [])));
   return out;
 }
 
@@ -214,10 +290,14 @@ function snapshotFor(device, data, kinds) {
     history: kinds.history ? data.history.slice(0, SYNC_HISTORY_LIMIT).map(({ url, title, visits, last }) => ({ url, title: title || '', visits, last })) : [],
     historyClears: kinds.history ? data.historyClears : [],
     settings: kinds.settings ? data.settings : {},
+    extensions: kinds.extensions ? data.extensions || [] : [],
+    extensionRemovals: kinds.extensions ? data.extensionRemovals || [] : [],
+    passwords: kinds.passwords ? data.passwords || [] : [],
+    passwordDeletions: kinds.passwords ? data.passwordDeletions || [] : [],
   };
 }
 
 module.exports = {
-  FOLDER_NAME, useFolderName, folderName: () => folderName, syncDir, readKeyFile, createSync, joinSync, writeDevice, readDevices,
-  merge, snapshotFor, isCleared, mergeClears, seal, open, deriveKey, cleanFolder,
+  FOLDER_NAME, useFolderName, folderName: () => folderName, syncDir, readKeyFile, createSync, joinSync, writeDevice, readDevices, readOwn,
+  merge, mergeExtensions, mergePasswords, passwordKey, snapshotFor, isCleared, mergeClears, seal, open, deriveKey, cleanFolder,
 };

@@ -65,6 +65,12 @@
   .swatch { width: 22px; height: 22px; padding: 0; border-radius: 999px; border: 0; background: var(--c); flex: none; }
   .swatch:hover:not(:disabled) { box-shadow: 0 0 0 2px var(--group), 0 0 0 4px var(--c); }
   .rename { display: flex; gap: 8px; flex: 1; min-width: 0; }
+  .pw { display: flex; align-items: center; gap: 12px; padding: 10px 16px; min-height: 48px; }
+  .pw + .pw, .row + #pwlist > .pw:first-child { border-top: 1px solid var(--line); }
+  .pw .label { flex: 1; min-width: 0; }
+  .pw .label b, .pw .label small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pw .secret { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+  .pw button { padding: 4px 10px; }
   .tag { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 6px; }
   [hidden] { display: none !important; }
   @media (prefers-reduced-motion: reduce) { .group { transition: none; } }
@@ -155,6 +161,23 @@
     </div>
   </section>
 
+  <section id="passwords" aria-labelledby="h-passwords">
+    <h2 id="h-passwords">Passwords</h2>
+    <div class="group">
+      <label class="check"><input type="checkbox" id="savepw"><span class="label"><b>Offer to save passwords</b><small>When you sign in to a site, Eclipse asks to save the password, then fills it in next time you click into the sign-in form.</small></span></label>
+    </div>
+    <div class="hint" style="margin:18px 4px 8px" id="pw-count">Saved passwords</div>
+    <div class="group">
+      <div class="row" id="pw-searchrow" hidden><input type="search" id="pw-search" placeholder="Search passwords" aria-label="Search passwords" style="flex:1"></div>
+      <div id="pwlist"></div>
+    </div>
+    <div class="hint" id="pw-note">Passwords are encrypted on this computer by your operating system. With sync on, they are also synced to your other devices, encrypted with your sync passphrase.</div>
+    <div id="neverblock" hidden>
+      <div class="hint" style="margin:18px 4px 8px">Never saved for</div>
+      <div class="group" id="neverlist"></div>
+    </div>
+  </section>
+
   <section id="profiles" aria-labelledby="h-profiles">
     <h2 id="h-profiles">Profiles</h2>
     <div class="group" id="profilelist"></div>
@@ -215,6 +238,8 @@
         <label class="check"><input type="checkbox" id="k-bookmarks"><span class="label"><b>Bookmarks</b></span></label>
         <label class="check"><input type="checkbox" id="k-history"><span class="label"><b>History</b><small>The most recent 2,000 pages.</small></span></label>
         <label class="check"><input type="checkbox" id="k-settings"><span class="label"><b>Settings</b><small>Search engine and home page.</small></span></label>
+        <label class="check"><input type="checkbox" id="k-extensions"><span class="label"><b>Extensions</b><small>Ones from the Chrome Web Store, and whether each is on. Your other devices add them from the store.</small></span></label>
+        <label class="check"><input type="checkbox" id="k-passwords"><span class="label"><b>Passwords</b><small>Only readable with your sync passphrase.</small></span></label>
       </div>
       <div class="hint" style="margin:18px 4px 8px">Devices</div>
       <div class="group" id="devices"></div>

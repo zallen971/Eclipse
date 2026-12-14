@@ -5,6 +5,15 @@ const api = window.settingsApi;
 let state = null;
 let setup = null; // while setting up sync: { folder, existing, busy, error }
 
+const SYNC_KINDS = ['bookmarks', 'history', 'settings', 'extensions', 'passwords'];
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
+// "34 bookmarks · 2 extensions · 5 passwords", for the kinds being synced.
+function countsText(c, kinds) {
+  if (!c) return '';
+  return [['bookmarks', 'bookmark'], ['extensions', 'extension'], ['passwords', 'password']]
+    .filter(([k]) => kinds?.[k] && Number.isFinite(c[k])).map(([k, w]) => plural(c[k], w)).join(' · ');
+}
+
 function timeAgo(t) {
   if (!t) return 'never';
   const s = Math.max(0, (Date.now() - t) / 1000);
@@ -34,6 +43,7 @@ function render() {
   renderStartPage();
   renderPrivacyNotes();
   renderSync();
+  renderPasswords();
   renderProfiles();
   $('about-name').textContent = state.about.name;
   $('about-detail').textContent = `Version ${state.about.version} · Chromium ${state.about.chromium} · Electron ${state.about.electron}`;
@@ -152,7 +162,7 @@ function renderSync() {
     $('sync-status').className = s.error && !s.busy ? 'error' : '';
     $('sync-detail').textContent = s.error || 'Checks for changes every minute, and whenever you come back to the browser.';
     $('syncnow').disabled = s.busy;
-    for (const k of ['bookmarks', 'history', 'settings']) $(`k-${k}`).checked = !!s.kinds[k];
+    for (const k of SYNC_KINDS) $(`k-${k}`).checked = !!s.kinds[k];
     const row = (name, detail, when) => {
       const r = document.createElement('div');
       r.className = 'row device';
@@ -169,8 +179,8 @@ function renderSync() {
       return r;
     };
     $('devices').replaceChildren(
-      row(s.device.name, `${s.device.platform} · this device`, ''),
-      ...s.devices.map((d) => row(d.name, d.platform, `updated ${timeAgo(d.updated)}`)),
+      row(s.device.name, [`${s.device.platform} · this device`, countsText(s.counts, s.kinds)].filter(Boolean).join(' · '), s.wrote ? `saved ${timeAgo(s.wrote)}` : ''),
+      ...s.devices.map((d) => row(d.name, [d.platform, countsText(d.counts, s.kinds)].filter(Boolean).join(' · '), `updated ${timeAgo(d.updated)}`)),
     );
     if (!s.devices.length) {
       const r = row('No other devices yet', 'Set up sync with the same folder and passphrase on your other devices.', '');
@@ -235,7 +245,7 @@ $('setup-go').onclick = startSync;
 $('pass1').onkeydown = $('pass2').onkeydown = (e) => { if (e.key === 'Enter') startSync(); };
 $('syncnow').onclick = () => api.call('syncNow');
 $('showfolder').onclick = () => api.call('openFolder');
-for (const k of ['bookmarks', 'history', 'settings']) {
+for (const k of SYNC_KINDS) {
   $(`k-${k}`).onchange = () => api.call('syncKinds', { [k]: $(`k-${k}`).checked });
 }
 $('syncoff').onclick = () => { $('offconfirm').hidden = false; $('syncoff').hidden = true; $('offno').focus(); };
@@ -369,6 +379,74 @@ async function addProfile() {
 }
 $('addprofile').onclick = addProfile;
 $('newprofile').onkeydown = (e) => { if (e.key === 'Enter') addProfile(); };
+
+// ---- Passwords ----
+const shown = new Map(); // `${origin} ${username}` -> password, while shown
+function renderPasswords() {
+  const p = state.passwords || { items: [], never: [] };
+  $('savepw').checked = state.savePasswords === 'on';
+  $('pw-count').textContent = p.items.length ? `Saved passwords (${p.items.length.toLocaleString()})` : 'Saved passwords';
+  $('pw-searchrow').hidden = p.items.length < 8;
+  const q = $('pw-search').value.trim().toLowerCase();
+  const items = p.items.filter((it) => !q || it.host.toLowerCase().includes(q) || it.username.toLowerCase().includes(q));
+  const button = (text, onclick, cls) => { const b = document.createElement('button'); b.textContent = text; b.onclick = onclick; if (cls) b.className = cls; return b; };
+  $('pwlist').replaceChildren(...(items.length ? items.map((it) => {
+    const key = `${it.origin} ${it.username}`;
+    const r = document.createElement('div');
+    r.className = 'pw';
+    const label = document.createElement('div');
+    label.className = 'label';
+    const b = document.createElement('b');
+    b.textContent = it.host;
+    b.title = it.origin;
+    const small = document.createElement('small');
+    small.textContent = it.username || '(no user name)';
+    label.append(b, small);
+    const secret = document.createElement('span');
+    secret.className = 'secret';
+    secret.textContent = shown.has(key) ? shown.get(key) : '••••••••';
+    const show = button(shown.has(key) ? 'Hide' : 'Show', async () => {
+      if (shown.has(key)) shown.delete(key);
+      else { const pw = await api.call('passwordShow', it); if (pw != null) shown.set(key, pw); }
+      renderPasswords();
+    });
+    show.setAttribute('aria-label', `${shown.has(key) ? 'Hide' : 'Show'} password for ${it.host}`);
+    const copy = button('Copy', async (e) => {
+      const ok = await api.call('passwordCopy', it);
+      e.target.textContent = ok ? 'Copied' : 'Copy';
+      setTimeout(() => { e.target.textContent = 'Copy'; }, 1500);
+    });
+    copy.setAttribute('aria-label', `Copy password for ${it.host}`);
+    const del = button('Delete', async (e) => {
+      if (e.target.dataset.sure !== '1') { e.target.dataset.sure = '1'; e.target.textContent = 'Delete?'; return; }
+      shown.delete(key);
+      await api.call('passwordDelete', it);
+    }, 'danger');
+    del.setAttribute('aria-label', `Delete password for ${it.host}`);
+    r.append(label, secret, show, copy, del);
+    return r;
+  }) : [(() => {
+    const r = document.createElement('div');
+    r.className = 'pw';
+    r.innerHTML = '<div class="label"><small></small></div>';
+    r.querySelector('small').textContent = q ? 'No saved passwords match.' : 'No saved passwords yet.';
+    return r;
+  })()]));
+  $('neverblock').hidden = !p.never.length;
+  $('neverlist').replaceChildren(...p.never.map((n) => {
+    const r = document.createElement('div');
+    r.className = 'pw';
+    const label = document.createElement('div');
+    label.className = 'label';
+    const b = document.createElement('b');
+    b.textContent = n.host;
+    label.append(b);
+    r.append(label, button('Remove', () => api.call('passwordNeverRemove', n.origin)));
+    return r;
+  }));
+}
+$('savepw').onchange = () => api.call('set', { name: 'savePasswords', value: $('savepw').checked ? 'on' : 'off' });
+$('pw-search').oninput = () => renderPasswords();
 
 // ---- Sections (main.js calls showSection when it opens Settings at one) ----
 window.showSection = (id) => {
