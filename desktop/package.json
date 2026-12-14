@@ -1,7 +1,7 @@
 {
   "name": "eclipse-browser",
   "productName": "Eclipse",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "A simple tabbed web browser built on Electron (Chromium).",
   "homepage": "https://github.com/zallen971/Eclipse",
   "main": "main.js",
@@ -15,6 +15,13 @@
   "build": {
     "appId": "com.example.mybrowser",
     "productName": "Eclipse",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "zallen971",
+        "repo": "eclipse-releases"
+      }
+    ],
     "files": [
       "main.js",
       "preload.js",
@@ -26,6 +33,8 @@
       "cloudfolders.js",
       "passwords.js",
       "passwords-preload.js",
+      "blocker.js",
+      "updates.js",
       "ui/**/*",
       "build/icon.png"
     ],
@@ -40,7 +49,8 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "${productName}-Setup-${version}.${ext}"
     },
     "mac": {
       "icon": "build/icon.icns",
@@ -75,7 +85,6 @@
       ],
       "maintainer": "Eclipse"
     },
-    "publish": null,
     "protocols": [
       {
         "name": "Web page",
@@ -96,7 +105,9 @@
   },
   "desktopName": "eclipse-browser.desktop",
   "dependencies": {
+    "@ghostery/adblocker-electron": "^2.20.3",
     "electron-chrome-extensions": "4.10.0",
-    "electron-chrome-web-store": "0.13.0"
+    "electron-chrome-web-store": "0.13.0",
+    "electron-updater": "^6.8.11"
   }
 }

@@ -102,7 +102,7 @@ $('winclose').onclick = () => send('winClose');
 $('winmin').onclick = () => send('winMinimize');
 $('winmax').onclick = () => send('winMaximize');
 $('dl').onclick = () => toggleLibrary('downloads');
-$('libsettings').onclick = () => { closePanel('library', { now: true }); send('openSettings'); };
+$('libsettings').onclick = () => { closePanel('library', { now: true }); send('pageMenu'); };
 $('bmimport').onclick = () => { closePanel('library', { now: true }); send('openSettings', 'bookmarks'); };
 // Pressing the button doesn't take focus from the address field, so the dock doesn't change
 // shape under the pointer; the click then leaves the field and opens the library.
@@ -736,7 +736,8 @@ function render(state) {
   lastState = state;
   const a = state.active || {};
 
-  document.documentElement.style.setProperty('--site', usableColor(a.themeColor) || 'var(--ink)');
+  // A private window keeps its own colors: light violet accents that read on its dark dock.
+  document.documentElement.style.setProperty('--site', state.private ? '#c4b5fd' : usableColor(a.themeColor) || 'var(--ink)');
   document.body.classList.toggle('loading', !!a.loading);
 
   if (!previewing) showActiveSite();
@@ -747,13 +748,20 @@ function render(state) {
   $('reload').classList.toggle('loading', !!a.loading);
   $('reload').title = a.loading ? 'Stop' : 'Reload';
   $('reload').hidden = !a.url;
-  $('star').hidden = !a.canBookmark;
+  $('star').hidden = !a.canBookmark || !!state.private; // bookmarks can't be added in a private window
   $('star').classList.toggle('on', !!a.bookmarked);
   $('star').title = a.bookmarked ? 'Remove bookmark' : 'Bookmark this page';
   $('winmax').title = state.maximized ? 'Restore' : 'Maximize';
   const prof = state.profile;
   $('profile').hidden = !prof;
-  if (prof) {
+  // A private window looks different, so it's never mistaken for a normal one.
+  capsule.classList.toggle('private', !!state.private);
+  $('profile').classList.toggle('private', !!prof?.private);
+  if (prof?.private) {
+    $('profileinit').textContent = '';
+    $('profile').title = 'Private window';
+    $('profile').setAttribute('aria-label', 'Private window. Show options');
+  } else if (prof) {
     $('profileinit').textContent = ([...prof.name][0] || '?').toUpperCase();
     $('profile').style.setProperty('--profile', prof.color);
     $('profile').title = `Profile: ${prof.name}`;

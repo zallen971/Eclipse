@@ -81,6 +81,28 @@ if (PROFILES_DIR_ARG) app.setPath('userData', path.resolve(PROFILES_DIR_ARG.slic
   app.setPath('userData', hasData(old) && !hasData(current) ? old : current);
 })();
 
+// ---- Private windows ---------------------------------------------------------------
+// A private window is its own instance of the app with a new, empty data folder in the system's
+// temporary folder: its cookies, sign-ins, cache, history and downloads list are kept there and
+// deleted when it closes. It starts with a copy of your bookmarks and settings (changes to them
+// aren't kept), and has no sync, saved passwords or extensions.
+//   --eclipse-private=<data folder it was opened from>  --eclipse-private-base=<the app's data folder>
+const PRIVATE_ARG = '--eclipse-private=';
+const PRIVATE_BASE_ARG = '--eclipse-private-base=';
+const argValue = (prefix) => { const a = process.argv.find((x) => x.startsWith(prefix)); return a ? a.slice(prefix.length) : null; };
+const PRIVATE_OF = argValue(PRIVATE_ARG);
+const PRIVATE = !!PRIVATE_OF;
+const PRIVATE_DIR_PREFIX = 'eclipse-private-';
+if (PRIVATE) {
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), PRIVATE_DIR_PREFIX));
+  for (const f of ['settings.json', 'bookmarks.json']) {
+    try { fs.copyFileSync(path.join(PRIVATE_OF, f), path.join(dir, f)); } catch { /* none yet */ }
+  }
+  app.setPath('userData', dir);
+}
+// The data folder shared by all profiles (and private windows opened from them).
+const SHARED_BASE = PRIVATE ? (argValue(PRIVATE_BASE_ARG) || PRIVATE_OF) : null;
+
 // ---- Profiles (see profiles.js) ------------------------------------------------
 // Each profile (e.g. Work, Personal) has its own data folder and runs as its own instance of the
 // app, so its bookmarks, history, sign-ins, extensions, settings and sync stay apart.
@@ -239,7 +261,7 @@ let isPageFullscreen = false;
 const windowBackground = () => (nativeTheme.shouldUseDarkColors ? '#16181d' : '#ffffff');
 // With more than one profile, every window says which profile it is.
 const windowTitle = (page) => {
-  const name = profiles.length > 1 ? `${APP_NAME} (${currentProfile().name})` : APP_NAME;
+  const name = PRIVATE ? `${APP_NAME} (Private)` : profiles.length > 1 ? `${APP_NAME} (${currentProfile().name})` : APP_NAME;
   return page ? `${page} — ${name}` : name;
 };
 
@@ -503,6 +525,7 @@ function loadHistory() {
   try { history = JSON.parse(fs.readFileSync(historyFile(), 'utf8')); } catch { history = []; }
 }
 function saveHistorySoon() {
+  if (PRIVATE) return; // a private window remembers pages only while it's open
   clearTimeout(historySaveTimer);
   historySaveTimer = setTimeout(() => {
     fs.mkdirSync(path.dirname(historyFile()), { recursive: true });
@@ -618,6 +641,152 @@ function setupDownloads() {
     peekDock(2500);
   });
 }
+// ---- Ad and tracker blocking (see blocker.js) ------------------------------------------
+let blocker = null;
+function setupBlocker() {
+  try {
+    blocker = require('./blocker').createBlocker({
+      session: session.defaultSession,
+      ipcMain,
+      // Shared by every profile, so the lists are downloaded once.
+      cacheFile: path.join(SHARED_BASE || PROFILE_BASE, 'adblock-engine.bin'),
+      fetch: (url) => net.fetch(url),
+      enabled: () => getSetting('adblock') === 'on',
+      allowed: (host) => siteAllowed(host),
+      onBlocked: (wc) => { if (wc === getTab()?.view.webContents) pushStateSoon(); },
+    });
+  } catch (err) { console.error('Ad blocker couldn’t start:', err.message); }
+}
+// Blocking off for a site covers its subdomains too (allowing example.com allows www.example.com).
+const siteKey = (host) => String(host || '').replace(/^www\./, '').toLowerCase();
+function siteAllowed(host) {
+  const h = siteKey(host);
+  return !!h && (parseHosts(getSetting('adblockAllow')) || []).some((a) => h === a || h.endsWith(`.${a}`));
+}
+function setSiteBlocking(host, block) {
+  const h = siteKey(host);
+  if (!h) return;
+  const list = (parseHosts(getSetting('adblockAllow')) || []).filter((a) => a !== h && !(block && h.endsWith(`.${a}`)));
+  if (!block) list.push(h);
+  setSetting('adblockAllow', JSON.stringify(list.sort()));
+}
+// After blocking is turned on or off (everywhere, or for a site), reload the tabs it affects.
+let blockingReloadTimer = null;
+function reloadAfterBlockingChange() {
+  clearTimeout(blockingReloadTimer);
+  blockingReloadTimer = setTimeout(() => {
+    const t = getTab();
+    if (t && /^https?:/.test(t.view.webContents.getURL())) t.view.webContents.reload();
+  }, 100);
+}
+let pushStateTimer = null;
+function pushStateSoon() { if (!pushStateTimer) pushStateTimer = setTimeout(() => { pushStateTimer = null; pushState(); }, 300); }
+// What the page menu says about blocking on the current tab.
+function blockingForTab(wc) {
+  let host = '';
+  try { const u = new URL(wc.getURL()); if (/^https?:$/.test(u.protocol)) host = u.hostname; } catch { /* not a web page */ }
+  return { host, on: getSetting('adblock') === 'on', allowed: host ? siteAllowed(host) : false, count: blocker ? blocker.count(wc) : 0 };
+}
+
+// The dock's menu (the button at the top of the library): things that have no button of their own.
+function showPageMenu() {
+  const wc = getTab()?.view.webContents;
+  const b = wc ? blockingForTab(wc) : { host: '' };
+  const site = b.host ? siteKey(b.host) : '';
+  dock.menuOpen = true;
+  updateDock();
+  Menu.buildFromTemplate([
+    { label: 'New Tab', accelerator: 'CmdOrCtrl+T', click: () => newTab() },
+    { label: 'New Private Window', accelerator: 'CmdOrCtrl+Shift+N', click: openPrivateWindow },
+    { type: 'separator' },
+    { label: 'Print…', accelerator: 'CmdOrCtrl+P', enabled: !!wc, click: () => printPage(wc) },
+    { label: 'Save as PDF…', accelerator: 'CmdOrCtrl+Shift+P', enabled: !!wc, click: () => savePageAsPdf(wc) },
+    { type: 'separator' },
+    ...(b.on ? [
+      {
+        label: site ? `Block Ads and Trackers on ${site}` : 'Block Ads and Trackers on This Site',
+        type: 'checkbox', checked: !!site && !b.allowed, enabled: !!site, click: () => setSiteBlocking(b.host, b.allowed),
+      },
+      ...(site && !b.allowed ? [{ label: `${b.count.toLocaleString()} blocked on this page`, enabled: false }] : []),
+    ] : [{ label: 'Ad and Tracker Blocking Is Off…', click: () => openSettings('privacy') }]),
+    { type: 'separator' },
+    { label: PRIVATE ? 'Settings (Private Window)' : 'Settings', click: () => openSettings() },
+  ]).popup({ window: win, callback: () => { dock.menuOpen = false; updateDock(); } });
+}
+
+// ---- Automatic updates (see updates.js) ------------------------------------------------
+// New versions come from a public repository that holds only the installers.
+const UPDATE_REPO = { owner: 'zallen971', repo: 'eclipse-releases' };
+let updater = null;
+let updateInfo = null;
+function setupUpdates() {
+  // Only the installed app updates itself (not one started with npm start, or a .deb, which the
+  // system's package manager updates); ECLIPSE_NO_UPDATES turns it off.
+  if (!app.isPackaged || process.env.ECLIPSE_NO_UPDATES) return;
+  if (process.platform === 'linux' && !process.env.APPIMAGE) return;
+  try {
+    updater = require('./updates').createUpdater({
+      app, repo: UPDATE_REPO,
+      feedUrl: testUpdateFeed(), // for testing updates against a local server
+      fetch: (url, init) => net.fetch(url, init),
+      auto: () => getSetting('autoUpdate') === 'on',
+      onState: (st) => { updateInfo = st; pushSettingsPage(); },
+      askRestart: async (version) => {
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'info', buttons: ['Restart Now', 'Later'], defaultId: 0, cancelId: 1,
+          message: `Eclipse ${version} is ready`,
+          detail: IS_MAC ? 'Restart to finish updating. Your tabs will close.' : 'Restart now to update, or it will update the next time you quit. Your tabs will close.',
+        });
+        return response === 0;
+      },
+    });
+  } catch (err) { console.error('Updates couldn’t start:', err.message); }
+}
+// ECLIPSE_UPDATE_TEST_URL: test updates from a server on this computer (only localhost is accepted).
+function testUpdateFeed() {
+  try {
+    const u = new URL(process.env.ECLIPSE_UPDATE_TEST_URL || '');
+    return u.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(u.hostname) ? u.href : undefined;
+  } catch { return undefined; }
+}
+function updateState() {
+  if (!updater) {
+    const why = PRIVATE ? 'private' : !app.isPackaged ? 'dev' : (process.platform === 'linux' && !process.env.APPIMAGE) ? 'package' : 'off';
+    return { available: false, why, current: app.getVersion() };
+  }
+  return { available: true, auto: getSetting('autoUpdate') === 'on', ...(updateInfo || updater.state()) };
+}
+
+// ---- Print, and Save as PDF ---------------------------------------------------------
+function printPage(wc = getTab()?.view.webContents) {
+  if (!wc) return;
+  // The system's print dialog (on a Mac it also has "Save as PDF").
+  wc.print({}, (ok, reason) => { if (!ok && reason && reason !== 'cancelled' && reason !== 'Print job canceled') console.error('Print failed:', reason); });
+}
+// US-style countries print on Letter paper; everyone else on A4.
+const LETTER_COUNTRIES = new Set(['US', 'CA', 'MX', 'PH', 'CL', 'CO', 'VE', 'GT', 'CR', 'PR']);
+async function savePageAsPdf(wc = getTab()?.view.webContents) {
+  if (!wc) return;
+  const name = (wc.getTitle() || 'Page').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').trim().slice(0, 120) || 'Page';
+  const r = await dialog.showSaveDialog(win, {
+    title: 'Save as PDF', defaultPath: uniqueDownloadPath(`${name}.pdf`), filters: [{ name: 'PDF', extensions: ['pdf'] }],
+  });
+  if (r.canceled || !r.filePath || wc.isDestroyed()) return;
+  try {
+    const data = await wc.printToPDF({
+      printBackground: true, preferCSSPageSize: true,
+      pageSize: LETTER_COUNTRIES.has(app.getLocaleCountryCode()) ? 'Letter' : 'A4',
+    });
+    await fs.promises.writeFile(r.filePath, data);
+    // Listed with your downloads, so it's easy to open or find.
+    downloads.unshift({ id: ++downloadSeq, name: path.basename(r.filePath), path: r.filePath, started: Date.now(), received: data.length, total: data.length, state: 'completed', item: null });
+    pushDownloads(true);
+    peekDock(2500);
+  } catch (err) {
+    dialog.showErrorBox('Couldn’t save the PDF', err.message);
+  }
+}
+
 function pushDownloads(now = false) {
   const send = () => {
     downloadsPushTimer = null;
@@ -1111,6 +1280,9 @@ function newTab(url = homeUrl(), { activate = true } = {}) {
   wc.on('did-change-theme-color', (_e, color) => { tab.themeColor = color || null; pushState(); });
   wc.on('did-start-loading', () => { tab.loading = true; pushState(); });
   wc.on('did-stop-loading', () => { tab.loading = false; pushState(); captureThumbSoon(tab); });
+  wc.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) blocker?.resetCount(wc); // count blocked requests per page
+  });
   wc.on('did-navigate', (_e, url) => {
     watchSignIn(tab, url);
     tab.favicon = null;
@@ -1266,7 +1438,8 @@ function pushState() {
       themeColor: active.themeColor,
     } : null,
     maximized: win.isMaximized(),
-    profile: profiles.length > 1 ? { name: currentProfile().name, color: currentProfile().color } : null,
+    profile: PRIVATE ? { name: 'Private', private: true } : profiles.length > 1 ? { name: currentProfile().name, color: currentProfile().color } : null,
+    private: PRIVATE,
   });
   win.setTitle(windowTitle(active ? active.title || 'New Tab' : ''));
   if (topbar.shown) pushTopBar();
@@ -1274,6 +1447,7 @@ function pushState() {
 
 // ---- Bookmarks ---------------------------------------------------------------
 function toggleBookmark() {
+  if (PRIVATE) return; // bookmarks are read-only in a private window
   const wc = getTab()?.view.webContents;
   if (!wc) return;
   const url = wc.getURL();
@@ -1570,6 +1744,7 @@ ipcMain.on('ui', (event, action, arg) => {
     case 'extLoadUnpacked': loadUnpackedExtension(); break;
     case 'openSettings': openSettings(/^[a-z]+$/.test(String(arg)) ? String(arg) : ''); break;
     case 'profileMenu': showProfileMenu(); break;
+    case 'pageMenu': showPageMenu(); break;
     case 'winMaximize': if (win) { if (win.isMaximized()) win.unmaximize(); else win.maximize(); } break;
   }
 });
@@ -1586,6 +1761,51 @@ function launchProfile(id) {
     exe: process.execPath,
     appArgs: [...(app.isPackaged ? [] : [app.getAppPath()]), ...(PROFILES_DIR_ARG ? [PROFILES_DIR_ARG] : [])],
   });
+}
+function openPrivateWindow() {
+  const exe = process.env.APPIMAGE || process.execPath;
+  const args = [...(app.isPackaged ? [] : [app.getAppPath()]),
+    `${PRIVATE_ARG}${PRIVATE ? PRIVATE_OF : app.getPath('userData')}`, `${PRIVATE_BASE_ARG}${PRIVATE ? SHARED_BASE : PROFILE_BASE}`];
+  const child = require('child_process').spawn(exe, args, { detached: true, stdio: 'ignore' });
+  child.on('error', () => {});
+  child.unref();
+}
+// A small helper (this app's own runtime, as plain Node) waits for this process to end, then
+// deletes the private window's folder, retrying while Windows still has files open.
+function deletePrivateDataAfterExit() {
+  const script = `
+    const fs = require('fs'); const [pid, dir] = process.argv.slice(-2);
+    const alive = () => { try { process.kill(Number(pid), 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+    let n = 0;
+    const tick = () => {
+      if (alive() && n++ < 300) return setTimeout(tick, 200);
+      let tries = 0;
+      const rm = () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { if (tries++ < 20) setTimeout(rm, 500); } };
+      rm();
+    };
+    tick();`;
+  try {
+    const child = require('child_process').spawn(process.execPath, ['-e', script, String(process.pid), app.getPath('userData')], {
+      detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    });
+    child.unref();
+  } catch { /* deleted the next time Eclipse starts */ }
+}
+// Delete the data of a private window that couldn't delete it itself (on Windows, files still in
+// use when it closed; or the app was stopped). Only folders whose window is no longer open.
+function cleanPrivateLeftovers() {
+  const tmp = require('os').tmpdir();
+  let names = [];
+  try { names = fs.readdirSync(tmp).filter((n) => n.startsWith(PRIVATE_DIR_PREFIX)); } catch { return; }
+  for (const n of names) {
+    const dir = path.join(tmp, n);
+    if (dir === app.getPath('userData')) continue;
+    let pid = 0;
+    try { pid = Number(fs.readFileSync(path.join(dir, 'profile.pid'), 'utf8')); } catch { /* none */ }
+    let alive = false;
+    if (pid > 0) { try { process.kill(pid, 0); alive = true; } catch (err) { alive = err.code === 'EPERM'; } }
+    if (!alive) fs.rm(dir, { recursive: true, force: true }, () => {});
+  }
 }
 function showWindow() {
   if (!win) { createWindow(); return; }
@@ -1612,7 +1832,14 @@ function showProfileMenu() {
   if (!win) return;
   dock.menuOpen = true;
   updateDock();
-  Menu.buildFromTemplate(profileMenuItems()).popup({ window: win, callback: () => { dock.menuOpen = false; updateDock(); } });
+  const items = PRIVATE ? [
+    { label: 'Private window', enabled: false },
+    { label: 'History, cookies and sign-ins are deleted when it closes.', enabled: false },
+    { type: 'separator' },
+    { label: 'New Private Window', click: openPrivateWindow },
+    { label: 'Close Private Window', click: () => app.quit() },
+  ] : profileMenuItems();
+  Menu.buildFromTemplate(items).popup({ window: win, callback: () => { dock.menuOpen = false; updateDock(); } });
 }
 function profilesPageState() {
   return {
@@ -1722,6 +1949,9 @@ function showPageContextMenu(wc, p) {
     { label: 'Forward', enabled: wc.navigationHistory.canGoForward(), click: () => wc.navigationHistory.goForward() },
     { label: 'Reload', click: () => wc.reload() },
     { type: 'separator' },
+    { label: 'Print…', click: () => printPage(wc) },
+    { label: 'Save as PDF…', click: () => savePageAsPdf(wc) },
+    { type: 'separator' },
     { label: 'Inspect', click: () => wc.inspectElement(p.x, p.y) },
   );
   Menu.buildFromTemplate(items).popup();
@@ -1743,10 +1973,14 @@ function buildMenu() {
       label: 'File',
       submenu: [
         { label: 'New Tab', accelerator: 'CmdOrCtrl+T', click: () => newTab() },
+        { id: 'new-private', label: 'New Private Window', accelerator: 'CmdOrCtrl+Shift+N', click: openPrivateWindow },
         { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => closeTab() },
         { type: 'separator' },
         { label: 'Open Location…', accelerator: 'CmdOrCtrl+L', click: focusAddress },
         { label: 'Open Location…', accelerator: 'F6', visible: false, acceleratorWorksWhenHidden: true, click: focusAddress },
+        { type: 'separator' },
+        { id: 'print', label: 'Print…', accelerator: 'CmdOrCtrl+P', click: () => printPage() },
+        { id: 'save-pdf', label: 'Save as PDF…', accelerator: 'CmdOrCtrl+Shift+P', click: () => savePageAsPdf() },
         { type: 'separator' },
         ...(IS_MAC ? [] : [{ id: 'settings', label: 'Settings', accelerator: 'Ctrl+,', click: () => openSettings() }, { type: 'separator' }]),
         IS_MAC ? { role: 'close' } : { role: 'quit' },
@@ -1796,7 +2030,7 @@ function buildMenu() {
     {
       label: 'Bookmarks',
       submenu: [
-        { label: 'Bookmark This Page', accelerator: 'CmdOrCtrl+D', click: toggleBookmark },
+        { label: 'Bookmark This Page', accelerator: 'CmdOrCtrl+D', enabled: !PRIVATE, click: toggleBookmark },
         { id: 'show-bookmarks', label: 'Show Bookmarks', accelerator: 'CmdOrCtrl+Shift+O', click: () => openLibrary('bookmarks') },
         { type: 'separator' },
         { id: 'import-bookmarks', label: 'Import Bookmarks…', click: () => openSettings('bookmarks') },
@@ -1806,7 +2040,7 @@ function buildMenu() {
       label: 'History',
       submenu: [{ id: 'clear-data', label: 'Clear Browsing Data…', accelerator: 'CmdOrCtrl+Shift+Delete', click: () => openSettings('privacy') }],
     },
-    { label: 'Profiles', submenu: profileMenuItems() },
+    ...(PRIVATE ? [] : [{ label: 'Profiles', submenu: profileMenuItems() }]),
     ...(IS_MAC ? [{ role: 'windowMenu' }] : []),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -1815,7 +2049,9 @@ function buildMenu() {
 // ---- Settings (settings.json; the Settings page is ui/settings.html) ---------------
 // Each setting is stored with when it last changed, so sync can tell which change is newest.
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
-const SETTING_DEFAULTS = { searchEngine: SEARCH_ENGINE, homePage: HOME_PAGE, startShows: 'bookmarks', startFolder: '', savePasswords: 'on' };
+const SETTING_DEFAULTS = { searchEngine: SEARCH_ENGINE, homePage: HOME_PAGE, startShows: 'bookmarks', startFolder: '', savePasswords: 'on', adblock: 'on', adblockAllow: '[]', autoUpdate: 'on' };
+// adblockAllow: sites where ad blocking is off, as JSON, e.g. '["example.com"]'.
+const parseHosts = (v) => { try { const a = JSON.parse(v); return Array.isArray(a) && a.length <= 5000 && a.every((h) => typeof h === 'string' && /^[a-z0-9.-]{1,253}$/i.test(h)) ? a : null; } catch { return null; } };
 // startFolder is a folder path as JSON, e.g. '["Work","Projects"]' (settings are stored as text).
 const parseFolder = (v) => { try { const f = JSON.parse(v); return Array.isArray(f) && f.length && f.every((n) => typeof n === 'string' && n) ? f : null; } catch { return null; } };
 const SETTING_VALID = {
@@ -1824,6 +2060,9 @@ const SETTING_VALID = {
   startShows: (v) => ['bookmarks', 'folder', 'mostVisited', 'none'].includes(v),
   startFolder: (v) => v === '' || !!parseFolder(v),
   savePasswords: (v) => v === 'on' || v === 'off',
+  adblock: (v) => v === 'on' || v === 'off',
+  adblockAllow: (v) => !!parseHosts(v),
+  autoUpdate: (v) => v === 'on' || v === 'off',
 };
 let settings = {}; // name -> { value, modified }
 function loadSettings() {
@@ -1844,6 +2083,7 @@ function setSetting(name, value) {
   syncSoon();
   pushSettingsPage();
   if (name.startsWith('start')) refreshStartPages();
+  if (name.startsWith('adblock')) reloadAfterBlockingChange();
   return true;
 }
 const searchUrl = () => SEARCH_ENGINES[getSetting('searchEngine')].url;
@@ -1865,6 +2105,11 @@ function settingsPageState() {
     startShows: getSetting('startShows'),
     startFolder: parseFolder(getSetting('startFolder')),
     savePasswords: getSetting('savePasswords'),
+    adblock: getSetting('adblock'),
+    adblockAllow: parseHosts(getSetting('adblockAllow')),
+    adblockReady: !!blocker?.ready(),
+    private: PRIVATE,
+    update: updateState(),
     passwords: passwordsPageState(),
     folders: allFolders(),
     engines: Object.entries(SEARCH_ENGINES).map(([id, e]) => ({ id, name: e.name })),
@@ -1896,6 +2141,9 @@ ipcMain.handle('settings', async (event, action, arg) => {
     case 'syncNow': await syncNow(); return syncPageState();
     case 'syncKinds': return setSyncKinds(arg || {});
     case 'syncOff': return turnOffSync();
+    case 'updateCheck': updater?.check(); return updateState();
+    case 'updateDownload': updater?.download(); return updateState();
+    case 'updateRestart': updater?.restart(); return true;
     case 'passwordShow': return pwStore.find(String(arg?.origin), String(arg?.username ?? ''))?.password ?? null;
     case 'passwordCopy': { const p = pwStore.find(String(arg?.origin), String(arg?.username ?? '')); if (p) clipboard.writeText(p.password); return !!p; }
     case 'passwordDelete': return deletePassword(String(arg?.origin), String(arg?.username ?? ''));
@@ -2051,7 +2299,7 @@ const pwPending = new Map(); // webContents id -> { origin, username, password, 
 const pwPrompt = { open: false };
 ipcMain.on('pw-signin', (event, data) => {
   const from = passwordSender(event);
-  if (!from || getSetting('savePasswords') !== 'on') return;
+  if (!from || PRIVATE || getSetting('savePasswords') !== 'on') return;
   const username = String(data?.username ?? '').slice(0, 1000);
   const password = String(data?.password ?? '').slice(0, 1000);
   if (!password || !pwStore.offerFor(from.origin, username, password)) return;
@@ -2493,7 +2741,14 @@ app.whenReady().then(() => {
   if (!FIRST_INSTANCE) return; // this profile is already open; its window was brought forward
   Profiles.markRunning(app.getPath('userData'));
   app.on('will-quit', () => Profiles.markStopped(app.getPath('userData')));
-  fs.watchFile(path.join(PROFILE_BASE, 'profiles.json'), { interval: 1500 }, profilesChanged);
+  if (PRIVATE) {
+    // Delete everything the private window kept, once this instance has fully exited (Chromium still
+    // writes its cache while shutting down). Anything left is deleted the next time Eclipse starts.
+    app.on('quit', deletePrivateDataAfterExit);
+  } else {
+    setTimeout(cleanPrivateLeftovers, 5000);
+    fs.watchFile(path.join(PROFILE_BASE, 'profiles.json'), { interval: 1500 }, profilesChanged);
+  }
   loadSettings();
   setupPasswords();
   loadSyncState();
@@ -2501,15 +2756,18 @@ app.whenReady().then(() => {
   loadHistory();
   setupPermissions();
   setupSignIn();
+  setupBlocker();
   setupDownloads();
-  setupExtensions().catch((err) => console.error('Extensions failed to start:', err));
+  if (!PRIVATE) setupExtensions().catch((err) => console.error('Extensions failed to start:', err));
   buildMenu();
   createWindow();
-  startSync();
+  if (!PRIVATE) startSync();
+  if (!PRIVATE) setupUpdates();
   app.on('activate', () => { if (!win) createWindow(); });
 });
 
-app.on('window-all-closed', () => { if (!IS_MAC) app.quit(); });
+// A private window's instance ends with its window, on a Mac too.
+app.on('window-all-closed', () => { if (!IS_MAC || PRIVATE) app.quit(); });
 
 app.on('web-contents-created', (_e, wc) => {
   wc.on('will-attach-webview', (ev) => ev.preventDefault());

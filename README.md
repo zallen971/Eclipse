@@ -71,7 +71,7 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
   Clear Browsing Data and Settings.
 - Extensions are desktop-only: Apple doesn't allow browser extensions in iOS apps other than Safari.
 
-**Settings & Privacy.** Desktop: Settings in the library menu (the slider button), File › Settings (Ctrl+,) or
+**Settings & Privacy.** Desktop: Settings in the dock's menu (the ⋯ button), File › Settings (Ctrl+,) or
 the app menu on Mac (Cmd+,), or type `browser://settings`. iOS: Settings in the dock's menu or the library.
 - Search engine (Google, Bing, DuckDuckGo, Brave Search, Ecosia) and home page (start page or a web address)
 - What the start page shows under the search field: your top-level bookmarks (the default), one bookmark
@@ -135,10 +135,47 @@ Code: `desktop/sync.js` and `ios/Eclipse/Sync.swift` share one file format and m
 in other apps can open in it. Settings › General › Default browser shows whether it is, and **Make default**:
 - **macOS** asks you to confirm.
 - **Windows** opens Settings › Default apps at Eclipse: choose it there (Windows doesn't let apps make themselves
-  the default). This needs the installer (`Eclipse Setup … .exe`), which lists Eclipse as a browser
+  the default). This needs the installer (`Eclipse-Setup-….exe`), which lists Eclipse as a browser
   (`build/installer.nsh`); uninstalling removes that.
 - **Linux** sets it with `xdg-settings` (for the `.deb`, or an AppImage added to your apps menu).
 Links open in the first profile's window. A copy started with `npm start` can't be the default.
+
+**Ad and tracker blocking (desktop).** On by default. Eclipse blocks ads and trackers with the filter lists
+most blockers use (EasyList, EasyPrivacy and uBlock Origin's), and hides the empty spaces ads leave behind. It
+uses Ghostery's open-source blocking engine (`@ghostery/adblocker`, MPL-2.0). The lists are downloaded when
+Eclipse first starts and refreshed every few days; they're kept, compiled, in `adblock-engine.bin` in the app's
+data folder and shared by all profiles. The dock's menu (⋯) shows how many requests were blocked on the
+current page and has a switch to turn blocking off for that site (it reloads the page). Settings › Privacy
+turns it off everywhere and lists the sites where it's off. Some trackers are replaced with a harmless stand-in
+rather than blocked, so pages that expect them keep working. Pages you open yourself are never blocked, and
+neither are extensions. Code: `desktop/blocker.js`.
+
+**Private window (desktop).** File › New Private Window (Ctrl/Cmd+Shift+N), or in the dock's menu. It opens as
+its own instance of the app with a temporary data folder, so cookies, sign-ins, history, cache and downloads list
+are forgotten when it closes; the folder is deleted then (or, if that can't be done, the next time Eclipse
+starts). It starts with a copy of the profile's bookmarks (which can't be changed in it) and settings (changes
+last until it closes). Sync, saved passwords
+and extensions aren't used in it, and it doesn't offer to save passwords. The dock turns dark violet with a
+mask in place of the profile badge, and the window title says "(Private)". Files you download stay where you
+saved them. Private isn't invisible: sites, your network and your internet provider can still see what you visit.
+
+**Print and Save as PDF (desktop).** File › Print… (Ctrl/Cmd+P) opens the system print dialog. File › Save as
+PDF… (Ctrl/Cmd+Shift+P) saves the page as a PDF, on Letter paper in the US and Canada (and a few other
+countries) and A4 elsewhere, and lists it in Downloads. Both are also in the dock's menu and the page's
+right-click menu.
+
+**Updates (desktop).** Eclipse checks for a new version shortly after it starts and every 6 hours, downloads
+it in the background, and asks whether to restart now; otherwise it updates the next time you quit (Windows and
+the Linux AppImage) or asks again next time. Turn automatic downloading off in Settings › About, which also
+has **Check for updates**. On a Mac, because the app isn't signed with an Apple Developer ID (macOS's own
+updater only installs signed apps), Eclipse downloads the new `.dmg` itself, checks it against the SHA-256
+checksum GitHub lists for it, and on restart replaces the app with the new one and opens it; if it can't
+replace the app (for example, it's somewhere Eclipse can't write), it opens the `.dmg` for you to drag Eclipse
+into Applications. The `.deb` isn't updated by Eclipse (reinstall it, or use the AppImage), and neither is a
+copy started with `npm start`. Updates come from the public repository
+[zallen971/eclipse-releases](https://github.com/zallen971/eclipse-releases), which holds only the installers;
+this repository (and its code) stays private. Setting it up is described under *Releases and updates* below.
+`ECLIPSE_NO_UPDATES=1` turns updates off. Code: `desktop/updates.js`.
 
 **Everything else**
 - Address bar that takes a web address or a search
@@ -150,7 +187,8 @@ Links open in the first profile's window. A copy started with `npm start` can't 
 Desktop shortcuts (Cmd on Mac, Ctrl elsewhere): **T** new tab · **W** close tab · **L** address ·
 **R** reload · **D** bookmark · **F** find · **G / Shift+G** next/previous match · **+ / − / 0** zoom ·
 **Ctrl+Tab** next tab · **Alt+←/→** (Mac: **Cmd+[ / ]**) back/forward · **Shift+Delete** clear browsing data ·
-**Shift+O** bookmarks · **Ctrl+J** (Mac: **Cmd+Shift+J**) downloads · **,** settings.
+**Shift+O** bookmarks · **Ctrl+J** (Mac: **Cmd+Shift+J**) downloads · **,** settings · **Shift+N** private window ·
+**P** print · **Shift+P** save as PDF.
 
 **About extensions.** Support comes from the open-source (MIT) libraries
 [electron-chrome-extensions](https://github.com/samuelmaddock/electron-browser-shell) and electron-chrome-web-store.
@@ -187,9 +225,9 @@ npm start          # run the browser
 electron-builder can only make each OS's installer on that OS (a Mac app must be built on a Mac).
 
 ```bash
-npm run dist:win     # on Windows → dist/Eclipse Setup 0.1.0.exe
-npm run dist:mac     # on a Mac   → dist/Eclipse-0.1.0.dmg
-npm run dist:linux   # on Linux   → dist/Eclipse-0.1.0.AppImage and .deb
+npm run dist:win     # on Windows → dist/Eclipse-Setup-0.3.0.exe
+npm run dist:mac     # on a Mac   → dist/Eclipse-0.3.0.dmg
+npm run dist:linux   # on Linux   → dist/Eclipse-0.3.0.AppImage and .deb
 ```
 
 **Without owning all three computers:** the included workflow `.github/workflows/build-desktop.yml` builds all
@@ -197,6 +235,30 @@ three on GitHub's machines (the Mac app for both Apple silicon and Intel). Run i
 **Actions** tab and download the installers from the run's page, or make a release: set `version` in
 `desktop/package.json`, then run the workflow with **Make a release** ticked (or push a matching tag, e.g. `v0.1.0`), and the
 installers are attached to a new release on the repository's **Releases** page.
+
+### Releases and updates
+
+Installed copies update themselves from a separate **public** repository that holds only the installers, so
+this repository can stay private (an app can't download from a private repository without a GitHub token
+built into it, which anyone could pull out of the app). One-time setup:
+
+1. Create a public repository named `eclipse-releases` under the same account (tick *Add a README file*, so it
+   isn't empty). If you use another name, change `UPDATE_REPO` in `.github/workflows/build-desktop.yml`,
+   `build.publish` in `desktop/package.json` and `UPDATE_REPO` in `desktop/main.js` to match.
+2. Create a fine-grained personal access token (GitHub › Settings › Developer settings › Personal access tokens
+   › Fine-grained tokens): *Only select repositories* › `eclipse-releases`, permission **Contents: Read and
+   write**, nothing else.
+3. In this repository, Settings › Secrets and variables › Actions › **New repository secret**, named
+   `RELEASES_TOKEN`, with that token.
+
+Then every release made with the workflow (*Make a release* ticked) is also published to `eclipse-releases`
+with the update files (`latest.yml`, `latest-linux.yml`, `.blockmap`s) that installed copies look for. Without the
+secret, releases are still made here, but installed copies won't see them. A version installed before 0.3.0
+has no updater, so install 0.3.0 by hand once. When the token expires, make a new one and update the secret.
+
+To try an update without publishing, run an installed (older) AppImage or Windows build with
+`ECLIPSE_UPDATE_TEST_URL=http://127.0.0.1:8080/` pointing at a local web server that serves a newer build's
+installer and `latest*.yml` (only `localhost` addresses are accepted).
 
 **Code signing:** the installers are unsigned. Windows will show a SmartScreen warning ("More info → Run anyway")
 and macOS will block the app until you right-click it and choose Open. For wider distribution you need a
@@ -251,6 +313,8 @@ desktop/
   profiles.js      profiles: the list, their data folders, opening one in its own window
   cloudfolders.js  finds Google Drive, iCloud Drive, OneDrive and Dropbox folders for sync
   passwords.js     saved passwords: storage (encrypted by the OS), what to offer to save
+  blocker.js       ad and tracker blocking (filter lists, per-site switch, blocked counts)
+  updates.js       automatic updates (electron-updater; the Mac's own .dmg-based updater)
   settings-preload.js / signin-preload.js / passwords-preload.js
                    page scripts for the Settings page, Google sign-in, and saving/filling passwords
   ui/index.html    the floating dock (address, tabs, buttons)

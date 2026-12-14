@@ -45,9 +45,73 @@ function render() {
   renderSync();
   renderPasswords();
   renderProfiles();
+  renderBlocking();
+  renderUpdates();
   $('about-name').textContent = state.about.name;
   $('about-detail').textContent = `Version ${state.about.version} · Chromium ${state.about.chromium} · Electron ${state.about.electron}`;
+  // A private window: what's kept for good (sync, passwords, profiles) isn't changed from here.
+  $('privatenote').hidden = !state.private;
+  for (const id of ['sync', 'passwords', 'profiles']) $(id).hidden = !!state.private;
 }
+
+// ---- Ad and tracker blocking ----
+function renderBlocking() {
+  $('adblock').checked = state.adblock === 'on';
+  const allow = state.adblockAllow || [];
+  $('allowblock').hidden = state.adblock !== 'on' || !allow.length;
+  $('allowlist').replaceChildren(...allow.map((host) => {
+    const r = document.createElement('div');
+    r.className = 'pw';
+    const label = document.createElement('div');
+    label.className = 'label';
+    const b = document.createElement('b');
+    b.textContent = host;
+    label.append(b);
+    const btn = document.createElement('button');
+    btn.textContent = 'Block again';
+    btn.setAttribute('aria-label', `Block ads and trackers on ${host} again`);
+    btn.onclick = () => api.call('set', { name: 'adblockAllow', value: JSON.stringify(allow.filter((h) => h !== host)) });
+    r.append(label, btn);
+    return r;
+  }));
+}
+$('adblock').onchange = () => api.call('set', { name: 'adblock', value: $('adblock').checked ? 'on' : 'off' });
+
+// ---- Updates ----
+const UPDATE_WHY = {
+  dev: 'Updates are for the installed app (not one started with npm start).',
+  package: 'Installed from a .deb package: update it with your system’s software updater, or use the AppImage for automatic updates.',
+  private: 'Updates are managed from a normal window.',
+  off: 'Automatic updates aren’t available here.',
+};
+function renderUpdates() {
+  const u = state.update || { available: false, why: 'off' };
+  const action = $('update-action');
+  $('autoupdate-row').hidden = !u.available;
+  if (!u.available) {
+    $('update-status').textContent = 'Updates';
+    $('update-detail').textContent = UPDATE_WHY[u.why] || UPDATE_WHY.off;
+    action.hidden = true;
+    return;
+  }
+  $('autoupdate').checked = !!u.auto;
+  const [title, detail, button] = {
+    idle: ['Updates', 'Eclipse checks for new versions every few hours.', 'Check for Updates'],
+    checking: ['Checking for updates…', '', null],
+    none: ['Eclipse is up to date', u.checked ? `Checked ${timeAgo(u.checked)}.` : '', 'Check Again'],
+    available: [`Eclipse ${u.version} is available`, `You have ${u.current}.`, 'Download'],
+    downloading: [`Downloading Eclipse ${u.version}…`, `${u.progress || 0}%`, null],
+    ready: [`Eclipse ${u.version} is ready`, 'Restart to finish updating.', 'Restart to Update'],
+    error: ['Couldn’t check for updates', u.error || '', 'Try Again'],
+  }[u.status] || ['Updates', '', 'Check for Updates'];
+  $('update-status').textContent = title;
+  $('update-detail').textContent = detail;
+  action.hidden = !button;
+  if (button) action.textContent = button;
+  action.className = u.status === 'ready' || u.status === 'available' ? 'primary' : '';
+  action.onclick = () => api.call(u.status === 'ready' ? 'updateRestart' : u.status === 'available' ? 'updateDownload' : 'updateCheck');
+}
+$('autoupdate').onchange = () => api.call('set', { name: 'autoUpdate', value: $('autoupdate').checked ? 'on' : 'off' });
 
 // ---- General ----
 const DEFAULT_NOTES = {
