@@ -125,9 +125,17 @@ keyboard shortcuts for extensions, Chrome sync, and anything an extension sets u
 the app's data folder under `Extensions`, and which ones are turned off is kept in `extensions.json`.
 
 **About Google sign-in.** Google refuses to sign in browsers built on Electron ("This browser or app may
-not be secure"). To get past that, the browser presents itself as Firefox on `accounts.google.com` only
-(`setupSignIn` in `main.js` and `signin-preload.js`); every other site, including Gmail, sees Chrome.
-Google can change its checks at any time, so this may stop working.
+not be secure"). Eclipse has two ways past that (`setupSignIn` in `main.js` and `signin-preload.js`):
+
+- **Chrome (tried first):** on Google's sites Eclipse presents itself as Google Chrome everywhere Google
+  looks: the user agent, the brand headers (which Electron leaves off page loads), `navigator.userAgentData`,
+  and, on `accounts.google.com`, `window.chrome`.
+- **Firefox (fallback):** on `accounts.google.com` only, Eclipse presents itself as the current Firefox
+  (version looked up from Mozilla once a day).
+
+If Google still shows "Couldn't sign you in", Eclipse switches to the other way, restarts that sign-in once,
+and remembers what it used in `sign-in.json` in the profile's data folder. Other sites see the browser
+unchanged. Google can change its checks at any time, so this may stop working.
 
 ## Desktop
 

@@ -89,9 +89,50 @@ const currentProfile = () => profiles.find((p) => p.id === PROFILE) || profiles[
 
 // ---- Google sign-in ---------------------------------------------------------
 // Google refuses to sign in browsers built on Electron ("This browser or app may not be
-// secure"). On its sign-in pages only, present as Firefox, which Google serves a different
-// sign-in flow to. Everything else, including Gmail itself, still sees Chrome.
+// secure"). Two ways past that, tried in turn:
+//   chrome   (first) On Google's sites, present as Google Chrome, which this browser is
+//            underneath: add the "Google Chrome" brand Chrome reports (Electron reports only
+//            "Chromium"), and, on the sign-in pages, the window.chrome parts Chrome has.
+//   firefox  On the sign-in pages only, present as Firefox, which Google serves a different flow.
+// If Google still shows "Couldn't sign you in", switch to the other way and start the sign-in
+// again, once; the way last switched to is remembered (per profile). Sites other than Google's
+// see this browser as it is.
 const SIGN_IN_HOSTS = new Set(['accounts.google.com']);
+const GOOGLE_URLS = ['https://google.com/*', 'https://*.google.com/*', 'https://*.gstatic.com/*', 'https://*.googleapis.com/*',
+  'https://*.googleusercontent.com/*', 'https://*.youtube.com/*'];
+const isGoogleHost = (h) => /(^|\.)(google\.com|gstatic\.com|googleapis\.com|googleusercontent\.com|youtube\.com)$/.test(h);
+const CHROME_MAJOR = process.versions.chrome.split('.')[0];
+// The browser's own brand list, as last seen on a request (the first entry is a placeholder that changes between versions).
+let chBrands = `"Not:A-Brand";v="8", "Chromium";v="${CHROME_MAJOR}"`;
+const CH_PLATFORM = { darwin: 'macOS', win32: 'Windows' }[process.platform] || 'Linux';
+const signInFile = () => path.join(app.getPath('userData'), 'sign-in.json');
+let signInMode = 'chrome';
+function loadSignInMode() {
+  try { const m = JSON.parse(fs.readFileSync(signInFile(), 'utf8')).mode; if (m === 'chrome' || m === 'firefox') signInMode = m; } catch { /* first time */ }
+}
+function setSignInMode(mode) {
+  signInMode = mode;
+  try { fs.writeFileSync(signInFile(), JSON.stringify({ mode, changed: Date.now() })); } catch { /* not critical */ }
+}
+// Adds Google Chrome to a client-hints brand list, e.g. `"Not:A-Brand";v="8", "Chromium";v="156"`.
+const withChromeBrand = (value, version) => (/"Google Chrome"/.test(value) ? value : `${value}, "Google Chrome";v="${version}"`);
+// Follows a tab through Google's sign-in: remembers where it started, and if Google turns it down,
+// switches to the other way and starts again (once).
+function watchSignIn(tab, url) {
+  let u;
+  try { u = new URL(url); } catch { return; }
+  if (!SIGN_IN_HOSTS.has(u.hostname)) { tab.signIn = null; return; }
+  if (/rejected/i.test(u.pathname)) {
+    const s = tab.signIn;
+    if (s && !s.retried) {
+      s.retried = true;
+      setSignInMode(signInMode === 'chrome' ? 'firefox' : 'chrome');
+      tab.view.webContents.loadURL(s.start);
+    }
+    return;
+  }
+  if (!tab.signIn) tab.signIn = { start: url, retried: false };
+}
 // An outdated Firefox looks suspicious to Google, so present as the current release. Mozilla publishes
 // its version number; ask once a day and remember it. Until then, estimate from the release schedule
 // (Firefox 162 came out on 8 December 2026; releases are at least 4 weeks apart, so the estimate
@@ -121,18 +162,40 @@ async function refreshFirefoxVersion() {
 }
 const isSignInUrl = (url) => { try { return SIGN_IN_HOSTS.has(new URL(url).hostname); } catch { return false; } };
 function setupSignIn() {
+  loadSignInMode();
   refreshFirefoxVersion();
-  // Requests to the sign-in pages: Firefox's user agent, and none of Chrome's client hints.
-  const urls = [...SIGN_IN_HOSTS].map((h) => `https://${h}/*`);
-  session.defaultSession.webRequest.onBeforeSendHeaders({ urls }, (details, callback) => {
+  // Requests to Google: in Firefox mode, the sign-in pages get Firefox's user agent and none of
+  // Chrome's client hints; otherwise every Google request gets Chrome's brand in its client hints.
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: GOOGLE_URLS }, (details, callback) => {
     const headers = details.requestHeaders;
-    for (const name of Object.keys(headers)) if (/^sec-ch-ua/i.test(name)) delete headers[name];
-    headers['User-Agent'] = firefoxUA();
+    if (signInMode === 'firefox' && isSignInUrl(details.url)) {
+      for (const name of Object.keys(headers)) if (/^sec-ch-ua/i.test(name)) delete headers[name];
+      headers['User-Agent'] = firefoxUA();
+    } else {
+      let hints = false;
+      for (const name of Object.keys(headers)) {
+        const n = name.toLowerCase();
+        if (n === 'sec-ch-ua') { hints = true; chBrands = headers[name]; headers[name] = withChromeBrand(chBrands, CHROME_MAJOR); }
+        else if (n === 'sec-ch-ua-full-version-list') headers[name] = withChromeBrand(headers[name], process.versions.chrome);
+      }
+      // Electron leaves these out when loading a page; Chrome always sends them, so add them.
+      if (!hints) {
+        headers['sec-ch-ua'] = withChromeBrand(chBrands, CHROME_MAJOR);
+        headers['sec-ch-ua-mobile'] = '?0';
+        headers['sec-ch-ua-platform'] = `"${CH_PLATFORM}"`;
+      }
+    }
     callback({ requestHeaders: headers });
   });
   // What the page's own scripts see (navigator.userAgent and friends) has to match.
   ipcMain.on('sign-in-ua', (event) => {
-    event.returnValue = isSignInUrl(event.senderFrame?.url || '') ? firefoxUA() : '';
+    let host = '';
+    try { host = new URL(event.senderFrame?.url || '').hostname; } catch { /* not a web page */ }
+    if (!isGoogleHost(host)) { event.returnValue = ''; return; }
+    const signIn = SIGN_IN_HOSTS.has(host);
+    event.returnValue = JSON.stringify(signIn && signInMode === 'firefox'
+      ? { mode: 'firefox', ua: firefoxUA() }
+      : { mode: 'chrome', major: CHROME_MAJOR, full: process.versions.chrome, signIn });
   });
   session.defaultSession.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, 'signin-preload.js') });
   // The Settings page's bridge to main (it only does anything on that page).
@@ -902,6 +965,7 @@ function newTab(url = homeUrl(), { activate = true } = {}) {
   wc.on('did-start-loading', () => { tab.loading = true; pushState(); });
   wc.on('did-stop-loading', () => { tab.loading = false; pushState(); captureThumbSoon(tab); });
   wc.on('did-navigate', (_e, url) => {
+    watchSignIn(tab, url);
     tab.favicon = null;
     tab.pendingNewTab = false;
     if (!url.startsWith('data:')) tab.failedUrl = null;
@@ -911,6 +975,7 @@ function newTab(url = homeUrl(), { activate = true } = {}) {
     if (tab.id === activeId) { updateDock(); if (!isNewTabPage(tab)) peekDock(); }
   });
   wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
+    if (isMainFrame) watchSignIn(tab, url);
     if (isMainFrame) { recordVisit(url, wc.getTitle()); captureThumbSoon(tab, 900); }
     pushState();
   });
