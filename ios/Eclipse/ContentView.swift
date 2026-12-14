@@ -461,7 +461,9 @@ struct BrowserScreen: View {
     }
 
     private var addressField: some View {
-        TextField("Search or type an address", text: $addressText)
+        // The placeholder only while typing: otherwise the centered label below says it.
+        TextField("", text: $addressText, prompt: editing ? Text("Search or type an address") : nil)
+            .accessibilityLabel("Search or type an address")
             .font(.system(size: 16))
             .foregroundStyle(editing ? DockColors.ink : .clear)
             .tint(siteColor)
