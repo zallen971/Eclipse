@@ -1913,6 +1913,14 @@ ipcMain.handle('suggest', (event, query) => {
 // ---- Profiles: opening, adding, renaming, removing ------------------------------------
 function launchProfile(id) {
   if (id === PROFILE) { showWindow(); return; }
+  // On a Mac, through the profile's own app (see profileicons.js), so it shows in the Dock as that app.
+  const own = IS_MAC && profileApp(id);
+  if (own) {
+    const child = require('child_process').spawn('/usr/bin/open', [own], { detached: true, stdio: 'ignore' });
+    child.on('error', () => {});
+    child.unref();
+    return;
+  }
   Profiles.launch(id, {
     exe: process.execPath,
     appArgs: [...(app.isPackaged ? [] : [app.getAppPath()]), ...(PROFILES_DIR_ARG ? [PROFILES_DIR_ARG] : [])],
@@ -2070,6 +2078,14 @@ function profileLaunchCommand(id) {
 // (Linux), one for each profile but the first (that's Eclipse itself). Made for an installed copy;
 // ECLIPSE_LAUNCHERS_TEST (tests only) makes them in a test folder instead.
 const LAUNCHERS_FILE = 'launchers.json';
+// A Mac profile's own app, if it's been made.
+function profileApp(id) {
+  const where = launcherPlaces();
+  const p = profiles.find((q) => q.id === id);
+  if (!where || !p || id === Profiles.DEFAULT_ID) return null;
+  const file = ProfileIcons.launcherPath(where, process.platform, APP_NAME, p, '');
+  return fs.existsSync(path.join(file, 'Contents', 'MacOS', 'launch')) ? file : null;
+}
 function launcherPlaces() {
   const test = process.env.ECLIPSE_LAUNCHERS_TEST;
   if (!app.isPackaged && !test) return null;
@@ -2089,12 +2105,15 @@ async function syncProfileLaunchersNow() {
   if (!where || PRIVATE || !uiView) return;
   const record = path.join(PROFILE_BASE, LAUNCHERS_FILE);
   let made = [];
-  try { made = JSON.parse(fs.readFileSync(record, 'utf8')).paths || []; } catch { /* none yet */ }
+  let byId = {}; // profile → its launcher's path, so a renamed profile's launcher is moved, not remade
+  try { ({ paths: made = [], byId = {} } = JSON.parse(fs.readFileSync(record, 'utf8'))); } catch { /* none yet */ }
   const want = [];
+  const wantById = {};
   for (const p of Profiles.list(PROFILE_BASE)) {
     if (p.id === Profiles.DEFAULT_ID) continue;
     const file = ProfileIcons.launcherPath(where, process.platform, APP_NAME, p, DESKTOP_FILE.replace(/\.desktop$/, ''));
     want.push(file);
+    wantById[p.id] = file;
     try {
       const icons = await writeProfileIcons(p);
       if (!icons) continue;
@@ -2111,8 +2130,9 @@ async function syncProfileLaunchersNow() {
         });
       } else if (process.platform === 'darwin') {
         ProfileIcons.writeMacLauncher(where.dir, {
-          name, bundleId: ProfileIcons.appUserModelId(APP_ID, p.id), args: launch.args,
-          appBundle: path.resolve(process.execPath, '..', '..', '..'), icnsBuf: fs.readFileSync(icons.files.icns),
+          name, bundleId: ProfileIcons.appUserModelId(APP_ID, p.id), args: launch.args, version: app.getVersion(),
+          executable: fs.realpathSync(process.execPath), icnsBuf: fs.readFileSync(icons.files.icns),
+          previous: byId[p.id] || null,
         });
       } else {
         const tmp = `${file}.${process.pid}.tmp`;
@@ -2123,7 +2143,7 @@ async function syncProfileLaunchersNow() {
   }
   // Take away launchers of profiles that were removed or renamed.
   for (const old of made) if (!want.includes(old)) fs.rmSync(old, { recursive: true, force: true });
-  try { fs.writeFileSync(record, JSON.stringify({ paths: want }, null, 2)); } catch { /* next time */ }
+  try { fs.writeFileSync(record, JSON.stringify({ paths: want, byId: wantById }, null, 2)); } catch { /* next time */ }
 }
 function profileMenuItems() {
   return [
@@ -2177,8 +2197,8 @@ function addProfile(name) {
   const r = Profiles.add(PROFILE_BASE, name);
   if (r.error) return { error: r.error };
   profilesChanged();
-  syncProfileLaunchers();
-  launchProfile(r.profile.id);
+  // Open it once its own app exists (on a Mac it opens through that).
+  syncProfileLaunchers().finally(() => launchProfile(r.profile.id));
   return { ok: true };
 }
 function renameProfile(id, name) {

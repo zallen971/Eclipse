@@ -115,9 +115,12 @@ hood each profile runs as its own instance of the app with its own data folder (
 data folder), so nothing leaks between them; on a Mac each open profile shows its own icon in the Dock. **Each profile is an app of its own:** profiles other
 than the first get the Eclipse icon with a badge in the profile's color and initial, and a launcher named, for
 example, "Eclipse (Work)" that opens that profile. On Windows it's in the Start menu, and the profile's windows
-get their own taskbar button: pin it to keep the profile on the taskbar. On a Mac the launcher is in
-`~/Applications`; drag it to the Dock to keep it there (the open profile shows as its own Dock icon with the
-badge). On Linux (the AppImage) it's in your app list; most docks still group the windows of every profile under
+get their own taskbar button: pin it to keep the profile on the taskbar. On a Mac each profile has a small app
+of its own in `~/Applications` ("Eclipse (Work)") that runs Eclipse as that profile, so the open profile shows in
+the Dock as that app, with its badge: choose Options › Keep in Dock on it, and clicking it later opens that
+profile (keeping the plain Eclipse icon opens the first profile). Opening a profile from the Profiles menu or
+Settings goes through its app too. The app is updated in place, so a kept Dock icon survives renames, new colors
+and updates. On Linux (the AppImage) it's in your app list; most docks still group the windows of every profile under
 one Eclipse icon, because the window class comes from the app and can't differ per profile. Launchers follow
 renames and color changes and go away with their profile; they're made by installed copies only. Each
 profile has its own sync (its own folder, passphrase and devices), set up in that profile's window; Settings ›
@@ -249,9 +252,9 @@ npm start          # run the browser
 electron-builder can only make each OS's installer on that OS (a Mac app must be built on a Mac).
 
 ```bash
-npm run dist:win     # on Windows → dist/Eclipse-Setup-0.3.3.exe
-npm run dist:mac     # on a Mac   → dist/Eclipse-0.3.3.dmg
-npm run dist:linux   # on Linux   → dist/Eclipse-0.3.3.AppImage and .deb
+npm run dist:win     # on Windows → dist/Eclipse-Setup-0.3.4.exe
+npm run dist:mac     # on a Mac   → dist/Eclipse-0.3.4.dmg
+npm run dist:linux   # on Linux   → dist/Eclipse-0.3.4.AppImage and .deb
 ```
 
 **Without owning all three computers:** the included workflow `.github/workflows/build-desktop.yml` builds all
