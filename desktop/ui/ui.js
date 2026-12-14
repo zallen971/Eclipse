@@ -771,7 +771,11 @@ function renderExtensions() {
 }
 
 // ---- Dock mode and state ----
-on('focus-address', () => { address.focus(); address.select(); });
+on('focus-address', (o) => {
+  const typing = document.activeElement === address;
+  address.focus();
+  if (!o?.keep || !typing) address.select();
+});
 on('dock', ({ mode, room }) => {
   document.body.dataset.mode = mode;
   document.documentElement.style.setProperty('--room', `${room}px`);

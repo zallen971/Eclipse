@@ -1368,6 +1368,13 @@ function newTab(url = homeUrl(), { activate = true } = {}) {
 
   wc.on('context-menu', (_e, params) => showPageContextMenu(wc, params));
 
+  // A new tab keeps the cursor in the address field: see switchTab.
+  wc.on('focus', () => {
+    if (tab.id !== activeId || !(tab.holdAddressFocus > Date.now()) || !isNewTabPage(tab)) return;
+    setImmediate(() => focusAddress({ keep: true }));
+  });
+  wc.on('input-event', (_e, input) => { if (input.type === 'mouseDown') tab.holdAddressFocus = 0; });
+
   extensions?.addTab(wc, win);
   wc.loadURL(url);
   if (activate) switchTab(tab.id);
@@ -1386,6 +1393,9 @@ function switchTab(id) {
   updateDock();
   if (isNewTabPage(tab)) {
     focusAddress();
+    // As its page starts loading, Chromium gives the page focus, which would take the cursor out of the
+    // address field. For a little while (until you click in the page), put it back.
+    tab.holdAddressFocus = Date.now() + 2500;
   } else {
     tab.view.webContents.focus();
     peekDock();
@@ -1441,10 +1451,11 @@ function cycleTab(step) {
   uiView?.webContents.send('spread-peek');
 }
 
-function focusAddress() {
+// keep: leave what's typed there as it is (rather than selecting it, to type over).
+function focusAddress({ keep = false } = {}) {
   if (!uiView) return;
   uiView.webContents.focus();
-  uiView.webContents.send('focus-address');
+  uiView.webContents.send('focus-address', { keep });
 }
 
 // Turn what the user typed into a URL: a web address, or a search.
@@ -2047,8 +2058,8 @@ function buildMenu() {
         { id: 'new-private', label: 'New Private Window', accelerator: 'CmdOrCtrl+Shift+N', click: openPrivateWindow },
         { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => closeTab() },
         { type: 'separator' },
-        { label: 'Open Location…', accelerator: 'CmdOrCtrl+L', click: focusAddress },
-        { label: 'Open Location…', accelerator: 'F6', visible: false, acceleratorWorksWhenHidden: true, click: focusAddress },
+        { label: 'Open Location…', accelerator: 'CmdOrCtrl+L', click: () => focusAddress() },
+        { label: 'Open Location…', accelerator: 'F6', visible: false, acceleratorWorksWhenHidden: true, click: () => focusAddress() },
         { type: 'separator' },
         { id: 'print', label: 'Print…', accelerator: 'CmdOrCtrl+P', click: () => printPage() },
         { id: 'save-pdf', label: 'Save as PDF…', accelerator: 'CmdOrCtrl+Shift+P', click: () => savePageAsPdf() },

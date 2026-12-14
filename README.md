@@ -15,7 +15,8 @@ A simple tabbed web browser for **Windows, macOS, Linux** (`desktop/`) and **iPh
   **Ctrl/Cmd+L**, and it grows into a capsule with the address, back/forward, tabs and window controls.
   Move away and it shrinks back. While a page loads, the resting line shimmers.
 - On a new tab, the capsule rises to the middle of the window as the search field, with your favorites
-  beneath it. When you go somewhere, it glides back down.
+  beneath it, and the cursor is already in it: open a tab and start typing. When you go somewhere, it
+  glides back down.
 - Tabs are dots. The current tab is a longer pill in the site's own color (when the site declares one).
   Hover a dot to preview its name, click to switch, middle-click to close, right-click for more.
 - **Tab spread:** rest the pointer on the dots and every tab fans out above the capsule as a picture of
@@ -229,9 +230,9 @@ npm start          # run the browser
 electron-builder can only make each OS's installer on that OS (a Mac app must be built on a Mac).
 
 ```bash
-npm run dist:win     # on Windows → dist/Eclipse-Setup-0.3.1.exe
-npm run dist:mac     # on a Mac   → dist/Eclipse-0.3.1.dmg
-npm run dist:linux   # on Linux   → dist/Eclipse-0.3.1.AppImage and .deb
+npm run dist:win     # on Windows → dist/Eclipse-Setup-0.3.2.exe
+npm run dist:mac     # on a Mac   → dist/Eclipse-0.3.2.dmg
+npm run dist:linux   # on Linux   → dist/Eclipse-0.3.2.AppImage and .deb
 ```
 
 **Without owning all three computers:** the included workflow `.github/workflows/build-desktop.yml` builds all
