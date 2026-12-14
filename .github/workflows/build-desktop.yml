@@ -1,12 +1,17 @@
 # Builds the desktop installers on real Windows, macOS and Linux machines.
 # - Run it from the Actions tab ("Run workflow"): the installers appear as downloadable
 #   artifacts on the run's page.
-# - Push a tag like v0.1.0 (matching "version" in desktop/package.json): it also makes a
-#   GitHub Release with the installers attached.
+# - To make a GitHub Release with the installers attached, either run it with "Make a release"
+#   ticked (it tags the commit v<version> from desktop/package.json), or push a tag like v0.1.0.
 name: Build desktop browser
 
 on:
   workflow_dispatch:
+    inputs:
+      release:
+        description: Make a release (named after the version in desktop/package.json)
+        type: boolean
+        default: false
   push:
     tags: ['v*']
 
@@ -46,12 +51,13 @@ jobs:
             desktop/dist/*.deb
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: installers
@@ -60,8 +66,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then tag="$GITHUB_REF_NAME"
+          else tag="v$(node -p "require('./desktop/package.json').version")"; fi
           ls -l installers
-          gh release create "$GITHUB_REF_NAME" installers/* \
+          # Tags this commit if the tag isn't there yet.
+          gh release create "$tag" installers/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Eclipse ${GITHUB_REF_NAME#v}" \
+            --target "$GITHUB_SHA" \
+            --title "Eclipse ${tag#v}" \
             --generate-notes
