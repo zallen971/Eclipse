@@ -13,7 +13,7 @@
 // panel is, and the dock view grows by that much, upward or downward.
 const {
   app, BaseWindow, WebContentsView, Menu, ipcMain, dialog, session, shell, clipboard,
-  nativeTheme, screen, nativeImage, safeStorage,
+  nativeTheme, screen, nativeImage, safeStorage, net,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -92,27 +92,47 @@ const currentProfile = () => profiles.find((p) => p.id === PROFILE) || profiles[
 // secure"). On its sign-in pages only, present as Firefox, which Google serves a different
 // sign-in flow to. Everything else, including Gmail itself, still sees Chrome.
 const SIGN_IN_HOSTS = new Set(['accounts.google.com']);
-const FIREFOX_UA = (() => {
-  // Firefox ships every 4 weeks; estimate the current version so we never look outdated
-  // (one behind, so we never claim a version that isn't out yet).
-  const v = 128 + Math.floor((Date.now() - Date.UTC(2024, 6, 9)) / (28 * 864e5)) - 1;
+// An outdated Firefox looks suspicious to Google, so present as the current release. Mozilla publishes
+// its version number; ask once a day and remember it. Until then, estimate from the release schedule
+// (Firefox 162 came out on 8 December 2026; releases are at least 4 weeks apart, so the estimate
+// can fall behind but never claims a version that isn't out yet).
+const firefoxEstimate = () => 162 + Math.max(0, Math.floor((Date.now() - Date.UTC(2026, 11, 8)) / (28 * 864e5)));
+let firefoxVersion = firefoxEstimate();
+const firefoxVersionFile = () => path.join(app.getPath('userData'), 'firefox-version.json');
+function firefoxUA() {
   const os = process.platform === 'win32' ? 'Windows NT 10.0; Win64; x64'
     : process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10.15' : 'X11; Linux x86_64';
-  return `Mozilla/5.0 (${os}; rv:${v}.0) Gecko/20100101 Firefox/${v}.0`;
-})();
+  return `Mozilla/5.0 (${os}; rv:${firefoxVersion}.0) Gecko/20100101 Firefox/${firefoxVersion}.0`;
+}
+// A believable version: not older than the one we know of, not years ahead of the estimate.
+const plausibleFirefox = (v) => Number.isInteger(v) && v >= 162 && v <= firefoxEstimate() + 26;
+async function refreshFirefoxVersion() {
+  let saved = null;
+  try { saved = JSON.parse(fs.readFileSync(firefoxVersionFile(), 'utf8')); } catch { /* not asked yet */ }
+  if (plausibleFirefox(saved?.version)) firefoxVersion = Math.max(saved.version, firefoxEstimate());
+  if (plausibleFirefox(saved?.version) && Date.now() - saved.checked < 864e5) return;
+  try {
+    const res = await net.fetch('https://product-details.mozilla.org/1.0/firefox_versions.json', { cache: 'no-store' });
+    const v = parseInt((await res.json())?.LATEST_FIREFOX_VERSION, 10);
+    if (!plausibleFirefox(v)) return;
+    firefoxVersion = Math.max(v, firefoxEstimate());
+    fs.writeFileSync(firefoxVersionFile(), JSON.stringify({ version: v, checked: Date.now() }));
+  } catch { /* offline: keep the estimate, try again next start */ }
+}
 const isSignInUrl = (url) => { try { return SIGN_IN_HOSTS.has(new URL(url).hostname); } catch { return false; } };
 function setupSignIn() {
+  refreshFirefoxVersion();
   // Requests to the sign-in pages: Firefox's user agent, and none of Chrome's client hints.
   const urls = [...SIGN_IN_HOSTS].map((h) => `https://${h}/*`);
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls }, (details, callback) => {
     const headers = details.requestHeaders;
     for (const name of Object.keys(headers)) if (/^sec-ch-ua/i.test(name)) delete headers[name];
-    headers['User-Agent'] = FIREFOX_UA;
+    headers['User-Agent'] = firefoxUA();
     callback({ requestHeaders: headers });
   });
   // What the page's own scripts see (navigator.userAgent and friends) has to match.
   ipcMain.on('sign-in-ua', (event) => {
-    event.returnValue = isSignInUrl(event.senderFrame?.url || '') ? FIREFOX_UA : '';
+    event.returnValue = isSignInUrl(event.senderFrame?.url || '') ? firefoxUA() : '';
   });
   session.defaultSession.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, 'signin-preload.js') });
   // The Settings page's bridge to main (it only does anything on that page).
