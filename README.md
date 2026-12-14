@@ -175,9 +175,11 @@ npm run dist:mac     # on a Mac   → dist/Eclipse-0.1.0.dmg
 npm run dist:linux   # on Linux   → dist/Eclipse-0.1.0.AppImage and .deb
 ```
 
-**Without owning all three computers:** put this folder in a GitHub repository. The included workflow
-`.github/workflows/build-desktop.yml` builds all three installers on GitHub's machines. Run it from the
-repository's **Actions** tab, then download the installers from the run's page.
+**Without owning all three computers:** the included workflow `.github/workflows/build-desktop.yml` builds all
+three on GitHub's machines (the Mac app for both Apple silicon and Intel). Run it from the repository's
+**Actions** tab and download the installers from the run's page, or make a release: set `version` in
+`desktop/package.json`, then push a matching tag (`git tag v0.1.0 && git push origin v0.1.0`), and the
+installers are attached to a new release on the repository's **Releases** page.
 
 **Code signing:** the installers are unsigned. Windows will show a SmartScreen warning ("More info → Run anyway")
 and macOS will block the app until you right-click it and choose Open. For wider distribution you need a

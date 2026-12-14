@@ -3,6 +3,7 @@
   "productName": "Eclipse",
   "version": "0.1.0",
   "description": "A simple tabbed web browser built on Electron (Chromium).",
+  "homepage": "https://github.com/zallen971/Eclipse",
   "main": "main.js",
   "private": true,
   "scripts": {
@@ -69,7 +70,8 @@
       "mimeTypes": [
         "text/html",
         "application/xhtml+xml"
-      ]
+      ],
+      "maintainer": "Eclipse"
     },
     "publish": null,
     "protocols": [

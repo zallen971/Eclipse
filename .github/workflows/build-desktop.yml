@@ -1,6 +1,8 @@
 # Builds the desktop installers on real Windows, macOS and Linux machines.
-# Run it from the Actions tab ("Run workflow"), or push a tag like v0.1.0.
-# The installers appear as downloadable artifacts on the run's page.
+# - Run it from the Actions tab ("Run workflow"): the installers appear as downloadable
+#   artifacts on the run's page.
+# - Push a tag like v0.1.0 (matching "version" in desktop/package.json): it also makes a
+#   GitHub Release with the installers attached.
 name: Build desktop browser
 
 on:
@@ -11,14 +13,15 @@ on:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: windows-latest
-            script: dist:win
+            args: --win
           - os: macos-latest
-            script: dist:mac
+            args: --mac --arm64 --x64 # Apple silicon and Intel Macs
           - os: ubuntu-latest
-            script: dist:linux
+            args: --linux
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -29,14 +32,36 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      - run: npm run ${{ matrix.script }}
+      - run: npx electron-builder ${{ matrix.args }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false # unsigned build; see README for code signing
       - uses: actions/upload-artifact@v4
         with:
           name: installer-${{ matrix.os }}
+          if-no-files-found: error
           path: |
             desktop/dist/*.exe
             desktop/dist/*.dmg
             desktop/dist/*.AppImage
             desktop/dist/*.deb
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+          merge-multiple: true
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -l installers
+          gh release create "$GITHUB_REF_NAME" installers/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Eclipse ${GITHUB_REF_NAME#v}" \
+            --generate-notes
