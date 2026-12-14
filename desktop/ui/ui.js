@@ -167,19 +167,35 @@ function resetSuggestions() {
   suggestion = { kind: 'search', items: [], query: '' };
   selected = 0;
 }
+// Right after a new tab opens, its page takes the focus for a moment (main.js puts it back). Meanwhile
+// the address field keeps what's typed and stays open, unless the hold ends (a click in the page).
+let addressHoldUntil = 0;
+const holding = () => Date.now() < addressHoldUntil;
 address.addEventListener('focus', () => {
+  if (holding() && capsule.classList.contains('editing')) return; // back after that moment: carry on typing
+  enterAddress();
+});
+function enterAddress() {
   resetSuggestions();
   capsule.classList.add('editing');
   address.value = lastState?.active?.url || '';
   address.select();
   send('editing', true);
-});
+}
 address.addEventListener('blur', () => {
+  if (holding() && !document.hasFocus()) { setTimeout(endHoldIfAway, addressHoldUntil - Date.now() + 50); return; }
+  leaveAddress();
+});
+function endHoldIfAway() {
+  if (!holding() && !document.hasFocus() && capsule.classList.contains('editing')) leaveAddress();
+}
+on('address-hold-end', () => { addressHoldUntil = 0; endHoldIfAway(); });
+function leaveAddress() {
   capsule.classList.remove('editing');
   address.value = lastState?.active?.url || '';
   closePanel('suggest');
   send('editing', false);
-});
+}
 address.addEventListener('input', async () => {
   const query = address.value;
   if (!query.trim()) { resetSuggestions(); closePanel('suggest'); return; }
@@ -303,7 +319,7 @@ function reorderable(box, selector) {
     const d = dragging;
     if (!d || d.box !== box) return;
     dragging = null;
-    if (!d.moved) return;
+    if (!d.moved) { setTimeout(() => lastState && render(lastState), 0); return; } // a click: catch up after it
     box.classList.remove('reordering');
     d.item.classList.remove('dragging');
     send('tabDragging', false);
@@ -328,7 +344,7 @@ function renderSpread() {
   const state = lastState;
   if (!state) return;
   const box = $('spread');
-  if (dragging?.moved && dragging.box === box) return; // don't redraw under a tab being moved
+  if (dragging?.box === box) return; // don't redraw under a pressed or moving picture (the click would be lost)
   box.style.setProperty('--cols', Math.min(4, Math.max(1, state.tabs.length)));
   box.replaceChildren(...state.tabs.map((t) => {
     const name = t.url ? siteName(t.url) : 'New tab';
@@ -772,9 +788,12 @@ function renderExtensions() {
 
 // ---- Dock mode and state ----
 on('focus-address', (o) => {
-  const typing = document.activeElement === address;
+  if (o?.hold) addressHoldUntil = Date.now() + o.hold;
+  const typing = document.activeElement === address && capsule.classList.contains('editing');
   address.focus();
-  if (!o?.keep || !typing) address.select();
+  // keep: the same tab's page took the focus for a moment; carry on. Otherwise start afresh, with
+  // this tab's address (another tab may have been left with something typed).
+  if (!o?.keep || !typing) enterAddress();
 });
 on('dock', ({ mode, room }) => {
   document.body.dataset.mode = mode;
@@ -852,7 +871,7 @@ function render(state) {
     dot.onmouseleave = () => { previewing = false; showActiveSite(); };
     return dot;
   });
-  if (dragging?.moved && dragging.box === dotsEl) { /* a dot is being moved: redraw when it's let go */ }
+  if (dragging?.box === dotsEl) { /* a dot is pressed or being moved: redraw when it's let go */ }
   else if (!dotsEl.querySelector('.dot:hover') || dotsOrderChanged(state)) dotsEl.replaceChildren(...dots);
   else previewing = true; // keep the preview steady until the cursor leaves
   dotsEl.querySelector('.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });

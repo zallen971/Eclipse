@@ -1330,6 +1330,8 @@ function newTab(url = homeUrl(), { activate = true } = {}) {
   wc.on('did-stop-loading', () => { tab.loading = false; pushState(); captureThumbSoon(tab); });
   wc.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) blocker?.resetCount(wc); // count blocked requests per page
+    // Going somewhere from a new tab: the page gets the focus, not the address field.
+    if (details.isMainFrame && !details.isSameDocument && details.url !== NEWTAB_URL) endAddressHold(tab);
   });
   wc.on('did-navigate', (_e, url) => {
     watchSignIn(tab, url);
@@ -1369,11 +1371,11 @@ function newTab(url = homeUrl(), { activate = true } = {}) {
   wc.on('context-menu', (_e, params) => showPageContextMenu(wc, params));
 
   // A new tab keeps the cursor in the address field: see switchTab.
+  const holdsAddress = () => tab.id === activeId && tab.holdAddressFocus > Date.now() && !wc.isDestroyed() && isNewTabPage(tab);
   wc.on('focus', () => {
-    if (tab.id !== activeId || !(tab.holdAddressFocus > Date.now()) || !isNewTabPage(tab)) return;
-    setImmediate(() => focusAddress({ keep: true }));
+    if (holdsAddress()) setImmediate(() => { if (holdsAddress()) focusAddress({ keep: true }); });
   });
-  wc.on('input-event', (_e, input) => { if (input.type === 'mouseDown') tab.holdAddressFocus = 0; });
+  wc.on('input-event', (_e, input) => { if (input.type === 'mouseDown') endAddressHold(tab); });
 
   extensions?.addTab(wc, win);
   wc.loadURL(url);
@@ -1392,11 +1394,16 @@ function switchTab(id) {
   pushState();
   updateDock();
   if (isNewTabPage(tab)) {
-    focusAddress();
-    // As its page starts loading, Chromium gives the page focus, which would take the cursor out of the
-    // address field. For a little while (until you click in the page), put it back.
-    tab.holdAddressFocus = Date.now() + 2500;
+    // As its page starts loading, Chromium gives the page focus (once, when its page process starts;
+    // even a hidden page does), which would take the cursor out of the address field. For a little
+    // while (until you click in the page or go somewhere), the address field keeps what you type
+    // and gets the focus back.
+    tab.holdAddressFocus = Date.now() + ADDRESS_HOLD_MS;
+    focusAddress({ hold: ADDRESS_HOLD_MS });
   } else {
+    // Left a new tab (or closed it) while it was keeping the address field: that's over.
+    for (const t of tabs) t.holdAddressFocus = 0;
+    uiView?.webContents.send('address-hold-end');
     tab.view.webContents.focus();
     peekDock();
   }
@@ -1406,12 +1413,16 @@ function closeTab(id = activeId) {
   const i = tabs.findIndex((t) => t.id === id);
   if (i === -1) return;
   const [tab] = tabs.splice(i, 1);
-  win.contentView.removeChildView(tab.view);
-  extensions?.removeTab(tab.view.webContents);
-  tab.view.webContents.close();
-  if (tabs.length === 0) { win.close(); return; }
+  const remove = () => {
+    win.contentView.removeChildView(tab.view);
+    extensions?.removeTab(tab.view.webContents);
+    tab.view.webContents.close();
+  };
+  if (tabs.length === 0) { remove(); win.close(); return; }
+  // Show (and focus) the next tab first: focus given while a view is being taken away is lost.
   if (activeId === id) switchTab(tabs[Math.min(i, tabs.length - 1)].id);
   else pushState();
+  remove();
 }
 
 function closeOtherTabs(keepId) {
@@ -1452,10 +1463,17 @@ function cycleTab(step) {
 }
 
 // keep: leave what's typed there as it is (rather than selecting it, to type over).
-function focusAddress({ keep = false } = {}) {
+// hold: for this long, losing focus to the page doesn't end typing in the address field (see switchTab).
+const ADDRESS_HOLD_MS = 2500;
+function focusAddress({ keep = false, hold = 0 } = {}) {
   if (!uiView) return;
   uiView.webContents.focus();
-  uiView.webContents.send('focus-address', { keep });
+  uiView.webContents.send('focus-address', { keep, hold });
+}
+function endAddressHold(tab) {
+  if (!tab.holdAddressFocus) return;
+  tab.holdAddressFocus = 0;
+  if (tab.id === activeId) uiView?.webContents.send('address-hold-end');
 }
 
 // Turn what the user typed into a URL: a web address, or a search.

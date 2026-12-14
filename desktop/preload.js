@@ -5,7 +5,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 const CHANNELS = new Set([
   'state', 'dock', 'focus-address', 'thumb', 'downloads',
   'find-open', 'find-close', 'find-result', 'find-step', 'spread-peek',
-  'bookmarks', 'extensions', 'library-open', 'bm-prompt', 'top',
+  'bookmarks', 'extensions', 'library-open', 'bm-prompt', 'top', 'address-hold-end',
 ]);
 
 contextBridge.exposeInMainWorld('browser', {
