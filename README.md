@@ -172,9 +172,8 @@ updater only installs signed apps), Eclipse downloads the new `.dmg` itself, che
 checksum GitHub lists for it, and on restart replaces the app with the new one and opens it; if it can't
 replace the app (for example, it's somewhere Eclipse can't write), it opens the `.dmg` for you to drag Eclipse
 into Applications. The `.deb` isn't updated by Eclipse (reinstall it, or use the AppImage), and neither is a
-copy started with `npm start`. Updates come from the public repository
-[zallen971/eclipse-releases](https://github.com/zallen971/eclipse-releases), which holds only the installers;
-this repository (and its code) stays private. Setting it up is described under *Releases and updates* below.
+copy started with `npm start`. Updates come from this repository's
+[Releases](https://github.com/zallen971/Eclipse/releases) page (see *Releases and updates* below).
 `ECLIPSE_NO_UPDATES=1` turns updates off. Code: `desktop/updates.js`.
 
 **Everything else**
@@ -238,23 +237,17 @@ installers are attached to a new release on the repository's **Releases** page.
 
 ### Releases and updates
 
-Installed copies update themselves from a separate **public** repository that holds only the installers, so
-this repository can stay private (an app can't download from a private repository without a GitHub token
-built into it, which anyone could pull out of the app). One-time setup:
+Installed copies update themselves from this repository's releases. That works because the repository is
+public: an app can't download from a private repository without a GitHub token built into it, which anyone
+could pull out of the app. (If it's ever made private again, updates stop; publish the installers to a
+separate public repository instead, and point `UPDATE_REPO` in `desktop/main.js` and `build.publish` in
+`desktop/package.json` at it.)
 
-1. Create a public repository named `eclipse-releases` under the same account (tick *Add a README file*, so it
-   isn't empty). If you use another name, change `UPDATE_REPO` in `.github/workflows/build-desktop.yml`,
-   `build.publish` in `desktop/package.json` and `UPDATE_REPO` in `desktop/main.js` to match.
-2. Create a fine-grained personal access token (GitHub › Settings › Developer settings › Personal access tokens
-   › Fine-grained tokens): *Only select repositories* › `eclipse-releases`, permission **Contents: Read and
-   write**, nothing else.
-3. In this repository, Settings › Secrets and variables › Actions › **New repository secret**, named
-   `RELEASES_TOKEN`, with that token.
-
-Then every release made with the workflow (*Make a release* ticked) is also published to `eclipse-releases`
-with the update files (`latest.yml`, `latest-linux.yml`, `.blockmap`s) that installed copies look for. Without the
-secret, releases are still made here, but installed copies won't see them. A version installed before 0.3.0
-has no updater, so install 0.3.0 by hand once. When the token expires, make a new one and update the secret.
+Every release made with the workflow (*Make a release* ticked) carries, next to the installers, the update
+files installed copies read (`latest.yml`, `latest-linux.yml`, `.blockmap`s). The release is published only
+once every installer is in it, so installed copies never see a half-finished one. If a release run is
+cancelled or fails, run it again: it reuses the unfinished draft. A version installed before 0.3.0 has no
+updater, so install 0.3.0 by hand once.
 
 To try an update without publishing, run an installed (older) AppImage or Windows build with
 `ECLIPSE_UPDATE_TEST_URL=http://127.0.0.1:8080/` pointing at a local web server that serves a newer build's

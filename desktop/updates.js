@@ -1,4 +1,4 @@
-// Automatic updates, from the public releases repository (installers only; the code stays private).
+// Automatic updates, from the public repository's GitHub releases.
 // - Windows and Linux: electron-updater downloads the new version in the background and installs it
 //   when you quit (or right away if you choose Restart).
 // - Mac: the app isn't signed with an Apple Developer ID, and macOS's own updater (Squirrel) only

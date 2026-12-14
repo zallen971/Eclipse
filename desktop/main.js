@@ -715,8 +715,8 @@ function showPageMenu() {
 }
 
 // ---- Automatic updates (see updates.js) ------------------------------------------------
-// New versions come from a public repository that holds only the installers.
-const UPDATE_REPO = { owner: 'zallen971', repo: 'eclipse-releases' };
+// New versions come from this (public) repository's releases.
+const UPDATE_REPO = { owner: 'zallen971', repo: 'Eclipse' };
 let updater = null;
 let updateInfo = null;
 function setupUpdates() {

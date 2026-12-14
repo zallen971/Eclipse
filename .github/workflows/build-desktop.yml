@@ -4,15 +4,10 @@
 # - To make a GitHub Release, either run it with "Make a release" ticked (it tags the commit
 #   v<version> from desktop/package.json), or push a tag like v0.1.0. Each build then attaches
 #   its installers to the release directly (release files don't use Actions storage).
-# - Automatic updates: installed copies of Eclipse look for new versions in a public repository
-#   that holds only the installers (UPDATE_REPO below; the code here stays private). A release is
-#   also published there, with the files the updater reads (latest*.yml, *.blockmap). That needs a
-#   repository secret RELEASES_TOKEN: a fine-grained token with "Contents: read and write" on that
-#   repository only. Without it, releases are made here only and installed copies don't update.
+# - Automatic updates: installed copies of Eclipse look for new versions in this repository's
+#   releases (it's public, so they need no token). Each release also carries the files the updater
+#   reads (latest*.yml, *.blockmap), and becomes visible to it only once every installer is in it.
 name: Build desktop browser
-
-env:
-  UPDATE_REPO: zallen971/eclipse-releases
 
 on:
   workflow_dispatch:
@@ -32,36 +27,31 @@ jobs:
       contents: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
-      public: ${{ steps.tag.outputs.public }}
     steps:
       - uses: actions/checkout@v4
       - id: tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release }}
         run: |
           if [ "$RELEASE" != "true" ]; then echo "tag=" >> "$GITHUB_OUTPUT"; exit 0; fi
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then tag="$GITHUB_REF_NAME"
           else tag="v$(node -p "require('./desktop/package.json').version")"; fi
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error::A release named $tag already exists. Raise version in desktop/package.json, or delete that release."
-            exit 1
+          if draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft 2>/dev/null); then
+            if [ "$draft" != "true" ]; then
+              echo "::error::A release named $tag is already published. Raise version in desktop/package.json."
+              exit 1
+            fi
+            # An unfinished draft from an earlier run (say, one that was cancelled): start it afresh.
+            echo "Reusing the draft release $tag; removing the files an earlier run attached."
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' |
+              while read -r name; do gh release delete-asset "$tag" "$name" --repo "$GITHUB_REPOSITORY" --yes; done
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+              --title "Eclipse ${tag#v}" --generate-notes
           fi
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
-            --title "Eclipse ${tag#v}" --generate-notes
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          # The same release in the public updates repository, if there's a token for it.
-          if [ -z "$RELEASES_TOKEN" ]; then
-            echo "::warning::No RELEASES_TOKEN secret: this release won't reach installed copies through automatic updates."
-            echo "public=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if GH_TOKEN="$RELEASES_TOKEN" gh release view "$tag" --repo "$UPDATE_REPO" >/dev/null 2>&1; then
-            echo "::error::$UPDATE_REPO already has a release named $tag."; exit 1
-          fi
-          GH_TOKEN="$RELEASES_TOKEN" gh release create "$tag" --repo "$UPDATE_REPO" --draft \
-            --title "Eclipse ${tag#v}" --notes "Installers for Eclipse ${tag#v}. Installed copies of Eclipse update to it automatically."
-          echo "public=true" >> "$GITHUB_OUTPUT"
 
   build:
     needs: prepare
@@ -98,19 +88,10 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           shopt -s nullglob
-          files=(dist/*.exe dist/*.dmg dist/*.AppImage dist/*.deb)
-          ls -l "${files[@]}"
-          gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-      - name: Attach the installers and update files to the public release
-        if: needs.prepare.outputs.public == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          shopt -s nullglob
+          # The installers, and the files the updater reads (latest*.yml; .blockmap for smaller updates).
           files=(dist/*.exe dist/*.dmg dist/*.AppImage dist/*.deb dist/*.blockmap dist/latest*.yml)
           ls -l "${files[@]}"
-          gh release upload "$TAG" "${files[@]}" --repo "$UPDATE_REPO" --clobber
+          gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
       - uses: actions/upload-artifact@v4
         if: needs.prepare.outputs.tag == ''
         with:
@@ -134,9 +115,3 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
-      # Last, so installed copies only see a release once every installer is in it.
-      - if: needs.prepare.outputs.public == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: gh release edit "$TAG" --repo "$UPDATE_REPO" --draft=false --latest
