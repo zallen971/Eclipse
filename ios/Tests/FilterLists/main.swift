@@ -199,6 +199,40 @@ func browse(with lists: [WKContentRuleList], hiding: [[String: Any]]) {
     } else {
         check("found a simple hiding rule to try", false)
     }
+    hidingDiagnostics()
+}
+
+// Which kinds of hiding rule WebKit applies, on a page from loadHTMLString and on a real page.
+func hidingDiagnostics() {
+    let rules = """
+    [{"trigger":{"url-filter":".*"},"action":{"type":"css-display-none","selector":".everywhere"}},
+     {"trigger":{"url-filter":".*","if-domain":["*example.com"]},"action":{"type":"css-display-none","selector":".ifdomain"}},
+     {"trigger":{"url-filter":"example\\\\.com"},"action":{"type":"css-display-none","selector":".byurl"}},
+     {"trigger":{"url-filter":".*","if-top-url":["https://example.com"]},"action":{"type":"css-display-none","selector":".bytopurl"}}]
+    """
+    var done = false
+    var list: WKContentRuleList?
+    var err: Error?
+    WKContentRuleListStore.default()!.compileContentRuleList(forIdentifier: "diag", encodedContentRuleList: rules) { l, e in list = l; err = e; done = true }
+    spin(until: { done }, timeout: 60)
+    guard let list else { print("DIAG compile failed: \(String(describing: err))"); return }
+    let config = WKWebViewConfiguration()
+    config.userContentController.add(list)
+    let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
+    let loader = Loader()
+    web.navigationDelegate = loader
+    let probe = "for (const c of ['everywhere','ifdomain','byurl','bytopurl','none']) { const d = document.createElement('div'); d.className = c; document.body.appendChild(d); } await new Promise(r => setTimeout(r, 300)); return ['everywhere','ifdomain','byurl','bytopurl','none'].map(c => c + '=' + getComputedStyle(document.querySelector('.' + c)).display).join(' ');"
+    for (label, go) in [("loadHTMLString https://example.com/", { _ = web.loadHTMLString("<body></body>", baseURL: URL(string: "https://example.com/")!) }),
+                        ("real https://example.com/", { _ = web.load(URLRequest(url: URL(string: "https://example.com/")!)) })] as [(String, () -> Void)] {
+        loader.finished = false; loader.failure = nil
+        go()
+        spin(until: { loader.finished }, timeout: 60)
+        var out: Any?
+        var fin = false
+        web.callAsyncJavaScript(probe, arguments: [:], in: nil, in: .page) { r in if case .success(let v) = r { out = v }; fin = true }
+        spin(until: { fin }, timeout: 30)
+        print("DIAG \(label): \(out ?? "no answer") \(loader.failure.map { "\($0)" } ?? "")")
+    }
 }
 
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
