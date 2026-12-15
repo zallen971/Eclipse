@@ -3,6 +3,9 @@
 // 1. Converts sample rules and checks the results, and that the address patterns match what they
 //    should (with NSRegularExpression, which reads WebKit's subset the same way).
 // 2. Downloads the real lists, converts them, and compiles them with WebKit, as the app does.
+// 3. Loads pages in a real WKWebView with those rules: a tracker is blocked, an ordinary request
+//    isn't, opening a tracker's site yourself still works, and a site's hiding rule hides.
+import AppKit
 import Foundation
 import WebKit
 
@@ -117,6 +120,7 @@ if texts.count == FilterLists.sources.count {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fltest-\(UUID().uuidString)")
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let store = WKContentRuleListStore(url: dir)!
+    var compiledLists: [WKContentRuleList] = []
     let named = lists.enumerated().map { ("address list \($0.offset + 1)", $0.element) } + [("hiding", converted.cosmetic)]
     for (name, rules) in named {
         guard let json = FilterLists.json(rules) else { check("\(name) as JSON", false); continue }
@@ -128,8 +132,72 @@ if texts.count == FilterLists.sources.count {
             result = list; failure = error; done = true
         }
         spin(until: { done }, timeout: 600)
+        if let result { compiledLists.append(result) }
         check("WebKit compiles the \(name) (\(rules.count) rules)", result != nil,
               failure.map { "\($0)" } ?? String(format: "%.1fs, %d KB of JSON", Date().timeIntervalSince(t), json.utf8.count / 1024))
+    }
+    if compiledLists.count == named.count { browse(with: compiledLists, hiding: converted.cosmetic) }
+}
+
+// --- 3. In a web view ---
+final class Loader: NSObject, WKNavigationDelegate {
+    var finished = false
+    var failure: Error?
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { finished = true }
+    func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { failure = e; finished = true }
+    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) { failure = e; finished = true }
+}
+
+func browse(with lists: [WKContentRuleList], hiding: [[String: Any]]) {
+    _ = NSApplication.shared
+    let config = WKWebViewConfiguration()
+    for l in lists { config.userContentController.add(l) }
+    let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
+    let loader = Loader()
+    web.navigationDelegate = loader
+
+    func load(_ go: () -> Void) -> Error? {
+        loader.finished = false; loader.failure = nil
+        go()
+        spin(until: { loader.finished }, timeout: 60)
+        return loader.failure
+    }
+    func js(_ code: String) -> Any? {
+        var done = false
+        var value: Any?
+        web.callAsyncJavaScript(code, arguments: [:], in: nil, in: .page) { result in
+            if case .success(let v) = result { value = v }
+            done = true
+        }
+        spin(until: { done }, timeout: 60)
+        return value
+    }
+    // Whether a request from the page gets through (no-cors: any answer counts).
+    let tryFetch = "try { await fetch(url, { mode: 'no-cors', cache: 'no-store' }); return 'loaded'; } catch (e) { return 'blocked'; }"
+    func fetchFrom(_ url: String) -> String { (js("const url = \"\(url)\";\n" + tryFetch) as? String) ?? "no answer" }
+
+    _ = load { web.loadHTMLString("<p>test</p>", baseURL: URL(string: "https://example.com/")!) }
+    let tracker = fetchFrom("https://www.google-analytics.com/analytics.js")
+    check("a tracker is blocked", tracker == "blocked", tracker)
+    let ordinary = fetchFrom("https://www.apple.com/robots.txt")
+    check("an ordinary request isn't", ordinary == "loaded", ordinary)
+
+    let opened = load { web.load(URLRequest(url: URL(string: "https://www.google-analytics.com/")!)) }
+    check("opening a tracker's site yourself still works", opened == nil, opened.map { "\($0)" } ?? (web.url?.absoluteString ?? ""))
+
+    // A site's hiding rule with a plain class name: make that element on that site, and look.
+    let simple = hiding.first { r in
+        let sel = ((r["action"] as? [String: Any])?["selector"] as? String) ?? ""
+        return sel.hasPrefix(".") && sel.dropFirst().allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+    }
+    if let r = simple, let sel = (r["action"] as? [String: Any])?["selector"] as? String,
+       let site = (trig(r)["if-domain"] as? [String])?.first?.dropFirst() {
+        let cls = String(sel.dropFirst())
+        _ = load { web.loadHTMLString("<div class=\"\(cls)\">ad</div><div class=\"keep\">text</div>", baseURL: URL(string: "https://\(site)/")!) }
+        let shown = js("return getComputedStyle(document.querySelector('.\(cls)')).display + ',' + getComputedStyle(document.querySelector('.keep')).display") as? String
+        check("a site's hiding rule hides (\(sel) on \(site))", shown == "none,block", shown ?? "no answer")
+    } else {
+        check("found a simple hiding rule to try", false)
     }
 }
 
