@@ -1032,7 +1032,7 @@ async function setupExtensions() {
     },
     // (Adding a tab makes the library select it; newTab decides that itself.)
     selectTab: (wc) => { if (!addingTab && getTab(wc.id)) switchTab(wc.id); },
-    removeTab: (wc) => { if (getTab(wc.id)) closeTab(wc.id); },
+    removeTab: (wc) => { const id = wc?.id; if (id != null && getTab(id)) closeTab(id); },
     createWindow: async (details) => {
       const urls = [].concat(details.url || homeUrl());
       for (const u of urls) newTab(u);
@@ -1417,7 +1417,12 @@ function newTab(url = homeUrl(), { activate = true, restore = null } = {}) {
   });
   const wc = view.webContents;
   const wcId = wc.id;
-  wc.once('destroyed', () => dropAsks(wcId));
+  wc.once('destroyed', () => {
+    dropAsks(wcId);
+    // The page closed itself (window.close(), e.g. a sign-in or passkey popup when it's done): the
+    // tab goes too. (When we close a tab, it's out of the list first, so this does nothing.)
+    if (getTab(wcId)) closeTab(wcId);
+  });
   const tab = {
     id: wc.id, view, title: 'New Tab', favicon: null, loading: false, themeColor: null,
     failedUrl: null, pendingNewTab: url === NEWTAB_URL,
@@ -1442,7 +1447,14 @@ function newTab(url = homeUrl(), { activate = true, restore = null } = {}) {
   });
   wc.on('did-change-theme-color', (_e, color) => { tab.themeColor = color || null; pushState(); });
   wc.on('did-start-loading', () => { tab.loading = true; pushState(); });
-  wc.on('did-stop-loading', () => { tab.loading = false; pushState(); captureThumbSoon(tab); });
+  wc.on('did-stop-loading', () => {
+    tab.loading = false;
+    // A reopened tab's page keeps the title from its saved history, so no title event comes.
+    const title = wc.getTitle();
+    if (title && tab.title === 'New Tab' && wc.getURL() !== NEWTAB_URL) tab.title = title;
+    pushState();
+    captureThumbSoon(tab);
+  });
   wc.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) blocker?.resetCount(wc); // count blocked requests per page
     if (details.isMainFrame && !details.isSameDocument) dropAsks(wc.id);
@@ -1555,13 +1567,19 @@ function closeTab(id = activeId) {
   const i = tabs.findIndex((t) => t.id === id);
   if (i === -1) return;
   const [tab] = tabs.splice(i, 1);
-  rememberClosedTab(tab, i);
+  // The page may already be gone (it closed itself): then there's no page to close, and the
+  // view no longer has it (view.webContents is undefined).
+  const wc = tab.view.webContents;
+  const alive = !!wc && !wc.isDestroyed();
+  if (alive) rememberClosedTab(tab, i);
   const remove = () => {
-    win.contentView.removeChildView(tab.view);
-    extensions?.removeTab(tab.view.webContents);
-    tab.view.webContents.close();
+    win?.contentView.removeChildView(tab.view);
+    if (alive) {
+      try { extensions?.removeTab(wc); } catch (err) { console.error('Extensions: removing a tab failed:', err.message); }
+      wc.close();
+    }
   };
-  if (tabs.length === 0) { remove(); win.close(); return; }
+  if (tabs.length === 0) { remove(); win?.close(); return; }
   // Show (and focus) the next tab first: focus given while a view is being taken away is lost.
   if (activeId === id) switchTab(tabs[Math.min(i, tabs.length - 1)].id);
   else pushState();
