@@ -1,0 +1,25 @@
+# Compiles the iPhone app (for the simulator, unsigned) whenever ios/ changes, so a change that
+# doesn't build is caught here. It makes nothing to install; see ios/project.yml for building it.
+name: Build iOS
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/build-ios.yml'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the Xcode project
+        run: brew install xcodegen && cd ios && xcodegen
+      - name: Build for the simulator
+        run: |
+          cd ios
+          xcodebuild -project Eclipse.xcodeproj -scheme Eclipse -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build | tail -n 60
+          exit ${PIPESTATUS[0]}
