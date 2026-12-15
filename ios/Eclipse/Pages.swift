@@ -68,6 +68,19 @@ struct StartPage: View {
         let items = shown.items
         let areBookmarks = settings.startShows == .bookmarks || settings.startShows == .folder
         ScrollView {
+            VStack(spacing: 24) {
+            if model.isPrivate {
+                VStack(spacing: 6) {
+                    Label("Private Browsing", systemImage: "hand.raised.fill")
+                        .font(.headline)
+                        .foregroundStyle(DockColors.ink)
+                    Text("Pages aren’t added to History, and cookies and site data are forgotten when you leave private browsing.")
+                        .font(.footnote)
+                        .foregroundStyle(DockColors.muted)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 300)
+                }
+            }
             Group {
                 if items.isEmpty {
                     if let empty = shown.empty {
@@ -97,6 +110,7 @@ struct StartPage: View {
                         }
                     }
                 }
+            }
             }
             .frame(maxWidth: 560)
             .frame(maxWidth: .infinity)

@@ -21,6 +21,9 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: "Eclipse"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Websites you allow can use your location, for example to show nearby results."
+        INFOPLIST_KEY_NSCameraUsageDescription: "Websites you allow can use the camera, for example for video calls."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Websites you allow can use the microphone, for example for video calls."
         # Downloads are saved to Documents/Downloads; these show that folder in the Files app.
         INFOPLIST_KEY_UIFileSharingEnabled: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES

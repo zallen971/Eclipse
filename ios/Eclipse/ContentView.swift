@@ -40,8 +40,8 @@ struct ContentView: View {
 
 enum DockMode { case rest, bottom, center, hidden }
 enum DockPanel: Equatable { case spread, library }
-enum DockField: Hashable { case address, bookmarkSearch }
-enum LibraryTab: Hashable { case bookmarks, downloads }
+enum DockField: Hashable { case address, bookmarkSearch, historySearch }
+enum LibraryTab: Hashable { case bookmarks, history, downloads }
 /// The Settings sheet, opened at its start or straight at one page.
 struct SettingsSheet: Identifiable {
     let id = UUID()
@@ -178,6 +178,17 @@ struct BrowserScreen: View {
         .quickLookPreview($previewURL)
         .sheet(item: $settingsPage) { sheet in
             SettingsView(model: model, sync: model.sync, startAt: sheet.startAt)
+        }
+        // A site asking for your location, camera or microphone (once; the answer is remembered).
+        .alert(tab.permissionAsks.first.map { "“\($0.host)” wants to \($0.text)" } ?? "",
+               isPresented: Binding(get: { tab.permissionAsks.first != nil && settingsPage == nil }, set: { _ in }),
+               presenting: tab.permissionAsks.first) { ask in
+            Button("Block", role: .cancel) { tab.answerPermission(ask, allow: false) }
+            Button("Allow") { tab.answerPermission(ask, allow: true) }
+        } message: { _ in
+            Text(model.isPrivate
+                 ? "Your answer is kept until you leave private browsing."
+                 : "Your answer is remembered for this site. Change it in Settings › Site Permissions.")
         }
     }
 
@@ -362,6 +373,7 @@ struct BrowserScreen: View {
                 if ringVisible {
                     DownloadRing(downloads: downloads, color: siteColor) { openPanel(.library, tab: .downloads) }
                 }
+                if model.isPrivate { PrivateBadge() }
                 TabDots(tabs: model.tabs, activeID: model.activeID, color: siteColor)
                     .onTapGesture { togglePanel(.spread) }
                     .accessibilityElement()
@@ -422,6 +434,7 @@ struct BrowserScreen: View {
             if ringVisible {
                 DownloadRing(downloads: downloads, color: siteColor) { openPanel(.library, tab: .downloads) }
             }
+            if model.isPrivate { PrivateBadge() }
             TabDots(tabs: model.tabs, activeID: model.activeID, color: siteColor, vertical: true)
                 .onTapGesture { togglePanel(.spread) }
                 .accessibilityElement()
@@ -508,7 +521,13 @@ struct BrowserScreen: View {
         Divider()
         Button("New Tab", systemImage: "plus.square.on.square") { model.newTab() }
         Button("Close Tab", systemImage: "xmark.square", role: .destructive) { model.close(tab) }
+        if model.isPrivate {
+            Button("Leave Private Browsing", systemImage: "hand.raised.slash") { model.leavePrivate() }
+        } else {
+            Button("Private Browsing", systemImage: "hand.raised") { model.enterPrivate() }
+        }
         Divider()
+        Button("History", systemImage: "clock") { openPanel(.library, tab: .history) }
         Button("Clear Browsing Data…", systemImage: "clock.arrow.circlepath") { settingsPage = SettingsSheet(startAt: .clearData) }
         Button("Settings", systemImage: "gearshape") { settingsPage = SettingsSheet(startAt: nil) }
     }
@@ -556,7 +575,8 @@ struct BrowserScreen: View {
             case .library:
                 return AnyView(LibraryPanel(model: model, downloads: downloads, selection: $libraryTab,
                                             focus: $focus, previewURL: $previewURL, maxHeight: maxHeight,
-                                            onSettings: { panel = nil; settingsPage = SettingsSheet(startAt: nil) }) { panel = nil })
+                                            onSettings: { panel = nil; settingsPage = SettingsSheet(startAt: nil) },
+                                            onClearData: { panel = nil; settingsPage = SettingsSheet(startAt: .clearData) }) { panel = nil })
             case nil:
                 return nil
             }
@@ -707,5 +727,18 @@ extension UIColor {
     convenience init(hex: UInt32) {
         self.init(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
                   blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+    }
+}
+
+/// Shown in the dock while browsing privately.
+struct PrivateBadge: View {
+    var body: some View {
+        Image(systemName: "hand.raised.fill")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(DockColors.cap)
+            .frame(width: 24, height: 24)
+            .background(DockColors.ink, in: Circle())
+            .padding(.horizontal, 2)
+            .accessibilityLabel("Private browsing")
     }
 }

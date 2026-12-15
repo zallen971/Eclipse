@@ -132,7 +132,7 @@ final class SettingsStore: ObservableObject {
 
 // MARK: - The sheet
 
-enum SettingsPage: Hashable { case clearData, sync }
+enum SettingsPage: Hashable { case clearData, sync, permissions }
 
 @MainActor
 struct SettingsView: View {
@@ -228,8 +228,13 @@ struct SettingsView: View {
                     Text("Choose a bookmarks file exported from another browser (.html). Folders come along; what was on its bookmarks bar goes to the top level and the start page. Bookmarks you already have are skipped. Bookmarks you import into \(BrowserSettings.appName) on a computer also arrive here through sync.")
                 }
 
-                Section("Privacy") {
+                Section {
+                    NavigationLink("Site Permissions", value: SettingsPage.permissions)
                     NavigationLink("Clear Browsing Data", value: SettingsPage.clearData)
+                } header: {
+                    Text("Privacy")
+                } footer: {
+                    Text("When a site asks for your location, camera or microphone, your answer is remembered for that site.")
                 }
 
                 Section {
@@ -255,6 +260,7 @@ struct SettingsView: View {
                 switch page {
                 case .clearData: ClearDataView(model: model, sync: sync)
                 case .sync: SyncView(sync: sync)
+                case .permissions: SitePermissionsView(store: .shared)
                 }
             }
         }
@@ -352,11 +358,12 @@ struct ClearDataView: View {
     @State private var cookies = true
     @State private var cache = true
     @State private var downloads = false
+    @State private var permissions = false
     @State private var confirming = false
     @State private var working = false
     @State private var done = false
 
-    private var anything: Bool { history || cookies || cache || downloads }
+    private var anything: Bool { history || cookies || cache || downloads || permissions }
 
     var body: some View {
         Form {
@@ -370,6 +377,7 @@ struct ClearDataView: View {
                 toggle($cookies, "Cookies and site data", "Signs you out of most sites.")
                 toggle($cache, "Cached images and files", "Frees up space. Some sites may load more slowly the next time.")
                 toggle($downloads, "Downloads list", "Only the list. Downloaded files stay in the Files app.")
+                toggle($permissions, "Site permissions", "Sites ask again for your location, camera and microphone. Not limited to the time range.")
             } footer: {
                 if history && sync.isOn && sync.stored.kinds.history {
                     Text("History is also cleared on your other synced devices.")
@@ -390,14 +398,15 @@ struct ClearDataView: View {
         }
         .navigationTitle("Clear Browsing Data")
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: [history, cookies, cache, downloads]) { _, _ in done = false }
+        .onChange(of: [history, cookies, cache, downloads, permissions]) { _, _ in done = false }
         .onChange(of: range) { _, _ in done = false }
         .confirmationDialog("Clear browsing data from \(range == .all ? "all time" : range.name.lowercased())?",
                             isPresented: $confirming, titleVisibility: .visible) {
             Button("Clear Data", role: .destructive) {
                 working = true
                 Task {
-                    await model.clearBrowsingData(range: range, history: history, cookies: cookies, cache: cache, downloads: downloads)
+                    await model.clearBrowsingData(range: range, history: history, cookies: cookies, cache: cache, downloads: downloads,
+                                                  permissions: permissions)
                     working = false
                     done = true
                 }

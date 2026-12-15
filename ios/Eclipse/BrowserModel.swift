@@ -59,6 +59,14 @@ final class BrowserModel: ObservableObject {
     let downloads = DownloadStore()
     let sync = SyncEngine()
 
+    /// Private browsing: its own tabs, with a website data store that's kept only in memory, no
+    /// history, and its own site-permission answers. Leaving it closes those tabs and forgets them.
+    @Published private(set) var isPrivate = false
+    private var savedTabs: [BrowserTab] = []
+    private var savedActiveID: UUID?
+    private(set) var privateDataStore: WKWebsiteDataStore?
+    private(set) var privatePermissions = SitePermissionStore(persisted: false)
+
     var active: BrowserTab? { tabs.first { $0.id == activeID } }
 
     private let bookmarksKey = "bookmarks"
@@ -97,7 +105,7 @@ final class BrowserModel: ObservableObject {
     /// Opens a tab: at `url`, or else at the home page (the start page unless Settings says otherwise).
     func newTab(url: URL? = nil) {
         active?.captureSnapshot()
-        let tab = BrowserTab(url: url ?? SettingsStore.shared.homeURL, browser: self)
+        let tab = BrowserTab(url: url ?? SettingsStore.shared.homeURL, browser: self, isPrivate: isPrivate)
         tabs.append(tab)
         activeID = tab.id
         dockAwake = true
@@ -119,11 +127,44 @@ final class BrowserModel: ObservableObject {
     func close(_ tab: BrowserTab) {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
         tabs.remove(at: index)
+        tab.closed()
         if tabs.isEmpty {
             newTab()
         } else if activeID == tab.id {
             activeID = tabs[min(index, tabs.count - 1)].id
         }
+    }
+
+    // MARK: Private browsing
+
+    func enterPrivate() {
+        guard !isPrivate else { return }
+        active?.captureSnapshot()
+        savedTabs = tabs
+        savedActiveID = activeID
+        privateDataStore = .nonPersistent()
+        privatePermissions = SitePermissionStore(persisted: false)
+        isPrivate = true
+        tabs = []
+        newTab()
+    }
+
+    /// Closes the private tabs; what they stored (cookies, site data, answers) is gone with them.
+    func leavePrivate() {
+        guard isPrivate else { return }
+        for tab in tabs { tab.closed() }
+        isPrivate = false
+        tabs = savedTabs
+        activeID = savedTabs.contains(where: { $0.id == savedActiveID }) ? savedActiveID : savedTabs.first?.id
+        savedTabs = []
+        privateDataStore = nil
+        privatePermissions = SitePermissionStore(persisted: false)
+        if tabs.isEmpty { newTab() }
+        dockAwake = true
+    }
+
+    func permissions(private isPrivate: Bool) -> SitePermissionStore {
+        isPrivate ? privatePermissions : .shared
     }
 
     // MARK: Navigation
@@ -322,6 +363,13 @@ final class BrowserModel: ObservableObject {
         saveHistorySoon()
     }
 
+    /// History › Remove: that page, here and (with sync) on your other devices.
+    func removeFromHistory(_ entry: HistoryEntry) {
+        history.removeAll { $0.url == entry.url }
+        saveHistorySoon()
+        sync.historyEntryRemoved(url: entry.url.absoluteString, last: entry.last)
+    }
+
     func updateTitle(_ url: URL, title: String) {
         guard !title.isEmpty, let i = history.firstIndex(where: { $0.url == url }) else { return }
         history[i].title = title
@@ -340,7 +388,8 @@ final class BrowserModel: ObservableObject {
 
     /// Settings › Clear Browsing Data. Unlike the desktop app, iOS can clear cookies, site
     /// data and the cache for just the chosen time range too.
-    func clearBrowsingData(range: ClearRange, history clearHistory: Bool, cookies: Bool, cache: Bool, downloads clearDownloads: Bool) async {
+    func clearBrowsingData(range: ClearRange, history clearHistory: Bool, cookies: Bool, cache: Bool, downloads clearDownloads: Bool,
+                           permissions clearPermissions: Bool = false) async {
         let now = Date()
         let from = range.start(before: now)
         if clearHistory {
@@ -361,6 +410,7 @@ final class BrowserModel: ObservableObject {
             await WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: from)
         }
         if clearDownloads { downloads.clearFinished(since: from) }
+        if clearPermissions { SitePermissionStore.shared.clear() }
     }
 
     private func saveHistorySoon() {
@@ -412,6 +462,11 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
     let id = UUID()
     let webView: WKWebView
     weak var browser: BrowserModel?
+    /// A private tab: nothing it does is kept (see BrowserModel.enterPrivate).
+    let isPrivate: Bool
+    /// Questions from this page (location, camera, …) waiting for your answer; the first is shown.
+    @Published var permissionAsks: [PermissionAsk] = []
+    private let geolocation: GeolocationBridge
 
     @Published var title = ""
     @Published var url: URL?
@@ -433,14 +488,23 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
     /// True while showing the start page (nothing loaded yet).
     var isStartPage: Bool { url == nil && !isLoading && error == nil }
 
-    init(url: URL?, browser: BrowserModel) {
+    init(url: URL?, browser: BrowserModel, isPrivate: Bool = false) {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
+        if isPrivate { config.websiteDataStore = browser.privateDataStore ?? .nonPersistent() }
+        // Location goes through Eclipse, which remembers your answer per site (SitePermissions.swift).
+        let geolocation = GeolocationBridge()
+        config.userContentController.add(geolocation, name: GeolocationBridge.handlerName)
+        config.userContentController.addUserScript(WKUserScript(source: GeolocationBridge.script,
+                                                                injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: config)
+        self.geolocation = geolocation
+        self.isPrivate = isPrivate
         webView.allowsBackForwardNavigationGestures = true // swipe from the edge to go back/forward
         webView.isFindInteractionEnabled = true            // find on page (iOS's own find bar)
         self.browser = browser
         super.init()
+        geolocation.tab = self
 
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -466,13 +530,13 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
             .removeDuplicates()
             .sink { [weak self] url in
                 guard let self else { return }
-                self.browser?.recordVisit(url, title: self.webView.title ?? "")
+                if !self.isPrivate { self.browser?.recordVisit(url, title: self.webView.title ?? "") }
                 self.snapshot = nil // the old picture no longer matches
             }
             .store(in: &cancellables)
         webView.publisher(for: \.title)
             .sink { [weak self] title in
-                guard let self, let url = self.webView.url else { return }
+                guard let self, !self.isPrivate, let url = self.webView.url else { return }
                 self.browser?.updateTitle(url, title: title ?? "")
             }
             .store(in: &cancellables)
@@ -497,6 +561,48 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
         } else {
             webView.reload()
         }
+    }
+
+    /// The tab was closed: stop what it's doing, and its questions get a no.
+    func closed() {
+        dropPermissionAsks()
+        geolocation.reset()
+        webView.stopLoading()
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: GeolocationBridge.handlerName)
+    }
+
+    // MARK: Site permissions
+
+    var permissionStore: SitePermissionStore { browser?.permissions(private: isPrivate) ?? .shared }
+
+    /// Answers at once if you've answered this site before; otherwise asks (an alert on this tab).
+    func askPermission(origin: String, kinds: [PermissionKind], reply: @escaping (Bool) -> Void) {
+        let answers = kinds.map { permissionStore.answer(origin, $0) }
+        if answers.contains(false) { reply(false); return }
+        if answers.allSatisfy({ $0 == true }) { reply(true); return }
+        if let i = permissionAsks.firstIndex(where: { $0.origin == origin && $0.kinds == kinds }) {
+            // The same question again (e.g. a second location call): one answer for both.
+            let earlier = permissionAsks[i]
+            permissionAsks[i] = PermissionAsk(origin: origin, kinds: kinds) { earlier.reply($0); reply($0) }
+            return
+        }
+        permissionAsks.append(PermissionAsk(origin: origin, kinds: kinds, reply: reply))
+    }
+
+    func answerPermission(_ ask: PermissionAsk, allow: Bool) {
+        permissionAsks.removeAll { $0.id == ask.id }
+        for kind in ask.kinds { permissionStore.set(ask.origin, kind, allow) }
+        ask.reply(allow)
+        // Others waiting may have their answer now.
+        let waiting = permissionAsks
+        permissionAsks = []
+        for a in waiting { askPermission(origin: a.origin, kinds: a.kinds, reply: a.reply) }
+    }
+
+    private func dropPermissionAsks() {
+        let waiting = permissionAsks
+        permissionAsks = []
+        for a in waiting { a.reply(false) }
     }
 
     func showFind() {
@@ -562,6 +668,9 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // A new page: the old one's questions and location calls are over.
+        dropPermissionAsks()
+        geolocation.reset()
         if browser?.activeID == id { browser?.wakeDock() } // show where you are
     }
 
@@ -590,6 +699,20 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
     }
 
     // MARK: WKUIDelegate
+
+    /// Camera and microphone: your answer for this site, or ask.
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        let kinds: [PermissionKind]
+        switch type {
+        case .camera: kinds = [.camera]
+        case .microphone: kinds = [.microphone]
+        case .cameraAndMicrophone: kinds = [.camera, .microphone]
+        @unknown default: kinds = [.camera, .microphone]
+        }
+        askPermission(origin: origin.originString, kinds: kinds) { decisionHandler($0 ? .grant : .deny) }
+    }
 
     /// Links with target=_blank and window.open() open in a new tab.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,

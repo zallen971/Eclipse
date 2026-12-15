@@ -249,8 +249,10 @@ struct LibraryPanel: View {
     @Binding var previewURL: URL?
     let maxHeight: CGFloat
     let onSettings: () -> Void
+    let onClearData: () -> Void
     let onDone: () -> Void
     @State private var search = ""
+    @State private var historySearch = ""
     @State private var folder: [String] = []
     @State private var naming: Naming?
     @State private var nameText = ""
@@ -262,6 +264,7 @@ struct LibraryPanel: View {
             HStack(spacing: 6) {
                 Picker("Library", selection: $selection) {
                     Text("Bookmarks").tag(LibraryTab.bookmarks)
+                    Text("History").tag(LibraryTab.history)
                     Text("Downloads").tag(LibraryTab.downloads)
                 }
                 .pickerStyle(.segmented)
@@ -278,6 +281,7 @@ struct LibraryPanel: View {
 
             switch selection {
             case .bookmarks: bookmarksTab
+            case .history: historyTab
             case .downloads: downloadsTab
             }
         }
@@ -479,6 +483,124 @@ struct LibraryPanel: View {
             }
     }
 
+    // History: pages you've visited, newest first, grouped by day. Searching matches title and address.
+
+    struct HistoryDay: Identifiable {
+        let day: Date
+        let entries: [HistoryEntry]
+        var id: Date { day }
+    }
+
+    private var historyDays: [HistoryDay] {
+        let words = historySearch.lowercased().split(separator: " ").map(String.init)
+        let cal = Calendar.current
+        var days: [HistoryDay] = []
+        let list = model.history
+            .filter { h in
+                let hay = (h.title + " " + h.url.absoluteString).lowercased()
+                return words.allSatisfy { hay.contains($0) }
+            }
+            .sorted { $0.last > $1.last }
+            .prefix(300)
+        for h in list {
+            let d = cal.startOfDay(for: h.last)
+            if let i = days.indices.last, days[i].day == d {
+                days[i] = HistoryDay(day: d, entries: days[i].entries + [h])
+            } else {
+                days.append(HistoryDay(day: d, entries: [h]))
+            }
+        }
+        return days
+    }
+
+    private func dayLabel(_ d: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(d) { return "Today" }
+        if cal.isDateInYesterday(d) { return "Yesterday" }
+        let sameYear = cal.component(.year, from: d) == cal.component(.year, from: .now)
+        return d.formatted(sameYear ? .dateTime.weekday(.wide).month(.wide).day()
+                                    : .dateTime.weekday(.wide).month(.wide).day().year())
+    }
+
+    @ViewBuilder private var historyTab: some View {
+        if model.isPrivate {
+            Label("Pages you visit in private browsing aren’t added to History.", systemImage: "hand.raised.fill")
+                .font(.system(size: 12)).foregroundStyle(DockColors.muted)
+                .frame(maxWidth: .infinity)
+        }
+        if model.history.isEmpty {
+            EmptyPanelState(title: "No history yet", text: "Pages you visit will be listed here.")
+        } else {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(DockColors.muted)
+                TextField("Search history", text: $historySearch)
+                    .font(.system(size: 15))
+                    .focused(focus, equals: .historySearch)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.go)
+                    .onSubmit { if let first = historyDays.first?.entries.first { openHistory(first) } }
+                if !historySearch.isEmpty {
+                    Button { historySearch = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(DockColors.muted) }
+                        .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 38)
+            .background(DockColors.hover, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            FittedScroll(maxHeight: maxHeight - 140, minHeight: min(200, maxHeight - 140)) {
+                let days = historyDays
+                if days.isEmpty {
+                    EmptyPanelState(title: "No matches", text: "No pages in History match “\(historySearch)”.")
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(days) { day in
+                            Text(dayLabel(day.day))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(DockColors.muted)
+                                .padding(.horizontal, 12)
+                                .padding(.top, 10)
+                                .padding(.bottom, 2)
+                                .accessibilityAddTraits(.isHeader)
+                            ForEach(day.entries, id: \.url) { h in historyButton(h) }
+                        }
+                    }
+                }
+            }
+            HStack {
+                Text("Touch and hold a page for more.")
+                    .font(.system(size: 11)).foregroundStyle(DockColors.muted)
+                Spacer(minLength: 8)
+                Button("Clear Browsing Data…", action: onClearData)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(DockColors.ink)
+            }
+            .padding(.horizontal, 4)
+            .padding(.bottom, 2)
+        }
+    }
+
+    private func historyButton(_ h: HistoryEntry) -> some View {
+        Button { openHistory(h) } label: { HistoryRow(entry: h) }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button("Open in New Tab", systemImage: "plus.square.on.square") { openHistory(h, newTab: true) }
+                Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = h.url }
+                ShareLink(item: h.url) { Label("Share", systemImage: "square.and.arrow.up") }
+                Divider()
+                Button("Remove from History", systemImage: "trash", role: .destructive) {
+                    withAnimation { model.removeFromHistory(h) }
+                }
+            }
+    }
+
+    private func openHistory(_ h: HistoryEntry, newTab: Bool = false) {
+        focus.wrappedValue = nil
+        model.open(h.url, inNewTab: newTab)
+        onDone()
+    }
+
     private func openAll(_ path: [String]) {
         for b in model.bookmarks where b.isIn(path) { model.open(b.url, inNewTab: true) }
         onDone()
@@ -561,6 +683,27 @@ struct BookmarkRow: View {
             Text(path.isEmpty ? bookmark.url.bareString : "\(bookmark.url.bareString) · \(path.joined(separator: " › "))")
                 .font(.system(size: 13)).foregroundStyle(DockColors.muted).lineLimit(1)
             Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .contentShape(Rectangle())
+    }
+}
+
+struct HistoryRow: View {
+    let entry: HistoryEntry
+
+    var body: some View {
+        HStack(spacing: 12) {
+            SiteIcon(url: entry.url)
+            Text(entry.title.isEmpty ? entry.url.bareString : entry.title)
+                .font(.system(size: 15, weight: .medium)).foregroundStyle(DockColors.ink).lineLimit(1)
+                .layoutPriority(1)
+            Text(entry.url.bareString)
+                .font(.system(size: 13)).foregroundStyle(DockColors.muted).lineLimit(1)
+            Spacer(minLength: 4)
+            Text(entry.last.formatted(date: .omitted, time: .shortened))
+                .font(.system(size: 12)).foregroundStyle(DockColors.muted).monospacedDigit()
         }
         .padding(.horizontal, 12)
         .frame(height: 44)
