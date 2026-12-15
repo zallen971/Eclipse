@@ -30,6 +30,9 @@ enum FilterLists {
         /// Element-hiding rules.
         var cosmetic: [[String: Any]] = []
         var skipped = 0
+        /// Of the address rules: how many block, and how many are exceptions.
+        var blocks = 0
+        var exceptions = 0
     }
 
     static func convert(_ lists: [String]) -> Converted {
@@ -39,11 +42,13 @@ enum FilterLists {
         var hidingOrder: [String] = []
         var exemptHiding = Set<String>()     // "site#selector" from site#@#selector
         var skipped = 0
+        var seen = Set<Substring>()           // the lists overlap
 
         for list in lists {
             for raw in list.split(whereSeparator: \.isNewline) {
                 let line = raw.trimmingCharacters(in: .whitespaces)
                 if line.isEmpty || line.hasPrefix("!") || line.hasPrefix("[") { continue }
+                if !seen.insert(Substring(line)).inserted { continue }
 
                 if let r = line.range(of: "#@#") {
                     for site in line[..<r.lowerBound].split(separator: ",") {
@@ -74,8 +79,12 @@ enum FilterLists {
         }
 
         var out = Converted()
-        out.network = Array((blocks + exceptions).prefix(maxRules))
-        if blocks.count + exceptions.count > maxRules { skipped += blocks.count + exceptions.count - maxRules }
+        // Over WebKit's limit: leave out block rules, never exceptions (they keep sites working).
+        let room = max(0, maxRules - exceptions.count)
+        if blocks.count > room { skipped += blocks.count - room }
+        out.network = Array(blocks.prefix(room)) + Array(exceptions.prefix(maxRules))
+        out.blocks = min(blocks.count, room)
+        out.exceptions = min(exceptions.count, maxRules)
         for selector in hidingOrder {
             let sites = Array(Set(hiding[selector] ?? []).filter { !exemptHiding.contains("\($0)#\(selector)") }).sorted()
             if sites.isEmpty { continue }
@@ -133,9 +142,13 @@ enum FilterLists {
         // Options come after the last $ (if what follows looks like options).
         var pattern = text
         var options: [String] = []
+        // Options come after the last $ when what follows starts like one ("script", "~image",
+        // "domain=…"); a value may hold anything (e.g. $csp=script-src 'none').
         if let dollar = text.lastIndex(of: "$") {
             let tail = text[text.index(after: dollar)...]
-            if !tail.isEmpty, tail.allSatisfy({ $0.isLetter || $0.isNumber || "-_~=,|.*".contains($0) }) {
+            let name = tail.prefix { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == "~" }
+            let next = tail.dropFirst(name.count).first
+            if !name.isEmpty, next == nil || next == "," || next == "=" {
                 pattern = String(text[..<dollar])
                 options = tail.split(separator: ",").map { $0.lowercased() }
             }
@@ -194,7 +207,10 @@ enum FilterLists {
         if !exclude.isEmpty { types = (types.isEmpty ? allTypes : types).filter { !exclude.contains($0) } }
         if types.isEmpty {
             if exception { return [rule(trigger, types: nil, exception: true)] }
-            types = allTypes // no type given: everything but the page you opened (below)
+            // No type given: everything but the page you opened. Frames (a rule of their own, below)
+            // only for rules naming a site: ad frames come from ad servers, and it keeps the count
+            // within WebKit's limit.
+            types = pattern.hasPrefix("||") ? allTypes : allTypes.filter { $0 != "document" }
         }
         var unique: [String] = []
         for t in types where !unique.contains(t) { unique.append(t) }
