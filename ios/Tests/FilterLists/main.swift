@@ -235,35 +235,5 @@ func matrixDiagnostics() {
     }
 }
 
-// For one site: its rule alone, all of that site's rules, and the whole hiding list without the address lists.
-func siteDiagnostics(hiding: [[String: Any]], site: String, cls: String) {
-    let mine = hiding.filter { ((trig($0)["if-domain"] as? [String]) ?? []).contains("*" + site) }
-    print("DIAG \(site) has \(mine.count) hiding rules:")
-    for r in mine { print("DIAG   \(((r["action"] as? [String: Any])?["selector"] as? String) ?? "")") }
-    let one = mine.filter { ((($0["action"] as? [String: Any])?["selector"] as? String) ?? "") == "." + cls }
-    let anchor: [String: Any] = ["trigger": ["url-filter": ".*"], "action": ["type": "css-display-none", "selector": "eclipse-unused-element"]]
-    let handmade: [String: Any] = ["trigger": ["url-filter": ".*", "if-domain": ["*" + site]], "action": ["type": "css-display-none", "selector": "." + cls]]
-    for (label, rules) in [("its rule alone", one), ("handmade rule alone", [handmade]), ("anchor + its rule", [anchor] + one),
-                           ("its rule + anchor", one + [anchor]), ("anchor + whole hiding list", [anchor] + hiding)] {
-        var done = false
-        var list: WKContentRuleList?
-        WKContentRuleListStore.default()!.compileContentRuleList(forIdentifier: "diag2", encodedContentRuleList: FilterLists.json(rules)!) { l, _ in list = l; done = true }
-        spin(until: { done }, timeout: 120)
-        guard let list else { print("DIAG \(label): didn't compile"); continue }
-        let config = WKWebViewConfiguration()
-        config.userContentController.add(list)
-        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
-        let loader = Loader()
-        web.navigationDelegate = loader
-        web.loadHTMLString("<div class=\"\(cls)\">ad</div>", baseURL: URL(string: "https://\(site)/")!)
-        spin(until: { loader.finished }, timeout: 60)
-        var out: Any?
-        var fin = false
-        web.callAsyncJavaScript("await new Promise(r => setTimeout(r, 300)); return getComputedStyle(document.querySelector('.\(cls)')).display", arguments: [:], in: nil, in: .page) { r in if case .success(let v) = r { out = v }; fin = true }
-        spin(until: { fin }, timeout: 30)
-        print("DIAG \(label) (\(rules.count)): \(out ?? "no answer")")
-    }
-}
-
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

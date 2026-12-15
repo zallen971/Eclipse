@@ -209,7 +209,7 @@ copy started with `npm start`. Updates come from this repository's
 - Bookmarks (the star in the dock, or Ctrl/Cmd+D), shown as favorites on the new-tab page
 - A friendly error page with retry
 - **Desktop:** keyboard shortcuts (below), zoom, right-click menu (open link in new tab, copy link, search for selection, Inspect), developer tools, full-screen video, and PDFs (below)
-- **iOS:** pull to refresh, swipe from the edge to go back/forward, light/dark mode, private browsing, History
+- **iOS:** pull to refresh, swipe from the edge to go back/forward, light/dark mode, private browsing, History, tabs kept between launches, ad and tracker blocking
 
 **Keyboard shortcuts (desktop).** Help › Keyboard Shortcuts (Ctrl/Cmd+/) lists them all, in Settings; the list
 is made from the menus, so it always matches. The main ones (Cmd on Mac, Ctrl elsewhere): **T** new tab ·
@@ -244,6 +244,20 @@ library. iOS: the History tab in the library, or History in the dock's menu. Pag
 grouped by day, with a search field; open one, open it in a new tab, or remove it (right-click on desktop,
 touch and hold on iOS). Removing a page also removes it on your other synced devices. *Clear browsing data*
 is at the bottom of the list. Private browsing doesn't add to History.
+
+**Tabs (iOS).** Your tabs are kept when the app is closed and come back the next time you open it, each with
+its back/forward history. Only the tab you were on loads straight away; the others load when you go to them.
+Private tabs aren't kept.
+
+**Ad and tracker blocking (iOS).** On by default, with the same lists as desktop (EasyList and EasyPrivacy).
+WebKit can't use the lists as they are, so Eclipse converts them to its content-blocking rules (about 225,000;
+`ios/Eclipse/FilterLists.swift`), downloads them the first time the app starts and refreshes them every few
+days. Rules with no WebKit equivalent are left out (for example, hiding rules that apply to every site, and
+rules that rewrite requests), so it blocks a little less than desktop. Settings › Privacy › Ad and Tracker
+Blocking turns it off and lists the sites where it's off; to turn it off for one site, touch and hold the dock
+while you're on it. These are the same settings as desktop's, so with Sync on they follow you. A test on
+GitHub's Mac runner converts the real lists, compiles them with WebKit, and checks blocking in a web view
+(`ios/Tests/FilterLists`).
 
 **Private browsing (iOS).** In the dock's menu, **Private Browsing**. Your tabs are set aside and private ones
 open, with their own temporary cookies and site data; pages aren't added to History, and answers to permission
