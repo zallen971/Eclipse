@@ -99,7 +99,7 @@ final class ContentBlocker: ObservableObject {
     /// Puts the right rules on a web view for the page it's going to. `applied`: what it has now.
     func apply(to webView: WKWebView, for url: URL?, applied: inout [String]) {
         let want = rules(for: url)
-        let ids = want.map(\.identifier)
+        let ids = want.compactMap { $0.identifier }
         guard applied != ids else { return }
         let controller = webView.configuration.userContentController
         controller.removeAllContentRuleLists()
