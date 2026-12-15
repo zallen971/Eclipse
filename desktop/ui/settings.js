@@ -60,6 +60,7 @@ function render() {
 // ---- Ad and tracker blocking ----
 function renderBlocking() {
   renderSitePerms();
+  renderShortcuts();
   $('adblock').checked = state.adblock === 'on';
   const allow = state.adblockAllow || [];
   $('allowblock').hidden = state.adblock !== 'on' || !allow.length;
@@ -79,6 +80,32 @@ function renderBlocking() {
     return r;
   }));
 }
+// ---- Keyboard shortcuts (made from the menu by main.js) ----
+function renderShortcuts() {
+  const groups = state.shortcuts || [];
+  $('shortcutlist').replaceChildren(...groups.flatMap((g) => {
+    const head = document.createElement('div');
+    head.className = 'hint';
+    head.style.margin = '18px 4px 8px';
+    head.textContent = g.name;
+    const box = document.createElement('div');
+    box.className = 'group';
+    box.append(...g.items.map((it) => {
+      const r = document.createElement('div');
+      r.className = 'row key';
+      const label = document.createElement('div');
+      label.className = 'label';
+      label.textContent = it.label;
+      const keys = document.createElement('div');
+      keys.className = 'keys';
+      for (const k of it.keys) { const kb = document.createElement('kbd'); kb.textContent = k; keys.append(kb); }
+      r.append(label, keys);
+      return r;
+    }));
+    return [head, box];
+  }));
+}
+
 // ---- Site permissions (location, camera, …): what you answered, per site ----
 function renderSitePerms() {
   const sites = state.sitePerms || [];

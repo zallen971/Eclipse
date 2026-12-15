@@ -208,14 +208,29 @@ copy started with `npm start`. Updates come from this repository's
 - Address bar that takes a web address or a search
 - Bookmarks (the star in the dock, or Ctrl/Cmd+D), shown as favorites on the new-tab page
 - A friendly error page with retry
-- **Desktop:** keyboard shortcuts (below), zoom, right-click menu (open link in new tab, copy link, search for selection, Inspect), developer tools, full-screen video, and an Allow/Block prompt before a site can use the camera, microphone, location or notifications
+- **Desktop:** keyboard shortcuts (below), zoom, right-click menu (open link in new tab, copy link, search for selection, Inspect), developer tools, full-screen video, and PDFs (below)
 - **iOS:** pull to refresh, swipe from the edge to go back/forward, light/dark mode
 
-Desktop shortcuts (Cmd on Mac, Ctrl elsewhere): **T** new tab · **W** close tab · **L** address ·
-**R** reload · **D** bookmark · **F** find · **G / Shift+G** next/previous match · **+ / − / 0** zoom ·
-**Ctrl+Tab** next tab · **Alt+←/→** (Mac: **Cmd+[ / ]**) back/forward · **Shift+Delete** clear browsing data ·
-**Shift+O** bookmarks · **Ctrl+J** (Mac: **Cmd+Shift+J**) downloads · **,** settings · **Shift+N** private window ·
-**P** print · **Shift+P** save as PDF · **Ctrl+Shift+PageUp / PageDown** move tab left/right.
+**Keyboard shortcuts (desktop).** Help › Keyboard Shortcuts (Ctrl/Cmd+/) lists them all, in Settings; the list
+is made from the menus, so it always matches. The main ones (Cmd on Mac, Ctrl elsewhere): **T** new tab ·
+**W** close tab · **Shift+T** reopen a closed tab (with its back/forward history, where it was) · **1–8** go to
+that tab, **9** the last one · **L** address (also F6, and Alt+D, Ctrl+E, Ctrl+K on Windows/Linux) ·
+**R** reload · **D** bookmark · **F** find · **+ / − / 0** zoom · **P** print · **Shift+P** save as PDF ·
+**Shift+N** private window · **,** settings. Next/previous tab: **Ctrl+Tab / Ctrl+Shift+Tab**, **Ctrl+PageDown /
+PageUp**, and on a Mac **Cmd+Option+→ / ←** and **Cmd+Shift+] / [**. In the address field, **Alt+Enter** (Mac:
+**Cmd+Return**) opens what you typed in a new tab. **Esc** stops a page that's loading. Cmd/Ctrl-click (or
+middle-click) opens a link in a tab behind the one you're on. Mac: **Cmd+Shift+W** closes the window.
+
+**PDFs (desktop).** PDFs open in the tab, in Chromium's own PDF viewer (zoom, page thumbnails, search, print,
+download). A PDF a site sends as a download still downloads. Save as PDF on a PDF tab saves the file itself.
+Eclipse can also be chosen to open PDF files from Finder, File Explorer or a Linux file manager (Open With).
+
+**Site permissions (desktop).** When a site wants your location, camera, microphone or notifications, Eclipse
+asks once, under the address field (not in a separate window): **Allow** or **Block**. The answer is remembered
+for that site, so it doesn't ask again (in a private window, only until the window closes). Press Esc to close
+the question without answering; the site gets a no for now and can ask again next time. Settings › Privacy ›
+Site permissions lists your answers, where you can switch one between Allowed and Blocked or Forget it.
+They're stored on this computer, per profile, in `site-permissions.json` (not synced).
 
 **About extensions.** Support comes from the open-source (MIT) libraries
 [electron-chrome-extensions](https://github.com/samuelmaddock/electron-browser-shell) and electron-chrome-web-store.
@@ -252,9 +267,9 @@ npm start          # run the browser
 electron-builder can only make each OS's installer on that OS (a Mac app must be built on a Mac).
 
 ```bash
-npm run dist:win     # on Windows → dist/Eclipse-Setup-0.3.4.exe
-npm run dist:mac     # on a Mac   → dist/Eclipse-0.3.4.dmg
-npm run dist:linux   # on Linux   → dist/Eclipse-0.3.4.AppImage and .deb
+npm run dist:win     # on Windows → dist/Eclipse-Setup-0.3.5.exe
+npm run dist:mac     # on a Mac   → dist/Eclipse-0.3.5.dmg
+npm run dist:linux   # on Linux   → dist/Eclipse-0.3.5.AppImage and .deb
 ```
 
 **Without owning all three computers:** the included workflow `.github/workflows/build-desktop.yml` builds all

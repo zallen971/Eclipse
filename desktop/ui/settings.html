@@ -27,6 +27,11 @@
   section.flash .group { box-shadow: 0 0 0 2px var(--focus); }
   .row { display: flex; align-items: center; gap: 16px; padding: 13px 16px; min-height: 52px; }
   .row + .row { border-top: 1px solid var(--line); }
+  .row.key { min-height: 40px; padding: 8px 16px; }
+  .row.key .label { flex: 1; }
+  .keys { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  kbd { font: inherit; font-size: 12.5px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line); white-space: nowrap; }
+  #shortcutlist .hint:first-child { margin-top: 0 !important; }
   .row.stack { flex-direction: column; align-items: stretch; gap: 10px; }
   .label { flex: 1; min-width: 0; }
   .label b { display: block; font-weight: 550; }
@@ -279,6 +284,11 @@
         </span>
       </div>
     </div>
+  </section>
+
+  <section id="shortcuts" aria-labelledby="h-shortcuts">
+    <h2 id="h-shortcuts">Keyboard shortcuts</h2>
+    <div id="shortcutlist"></div>
   </section>
 
   <section id="about" aria-labelledby="h-about">

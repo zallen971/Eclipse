@@ -199,9 +199,12 @@ $('addressform').onsubmit = (e) => {
   const target = pick ? pick.url : address.value;
   if (!target.trim()) return;
   closePanel('suggest', { now: true });
-  send('navigate', target);
+  // Alt+Enter (⌘↩ on a Mac) opens it in a new tab.
+  send('navigate', submitInNewTab ? { text: target, newTab: true } : target);
+  submitInNewTab = false;
   address.blur();
 };
+let submitInNewTab = false;
 function resetSuggestions() {
   suggestSeq++;
   suggestion = { kind: 'search', items: [], query: '' };
@@ -248,6 +251,11 @@ address.addEventListener('input', async () => {
   openPanel('suggest');
 });
 address.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    submitInNewTab = IS_MAC ? e.metaKey : e.altKey;
+    // Chromium doesn't submit a form on Enter with a modifier held: do it here.
+    if (submitInNewTab) { e.preventDefault(); $('addressform').requestSubmit(); return; }
+  }
   const rows = 1 + suggestion.items.length;
   if (panel === 'suggest' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
     e.preventDefault();
@@ -292,7 +300,7 @@ function renderSuggest() {
     row.classList.toggle('sel', i === selected);
     row.setAttribute('aria-selected', String(i === selected));
     row.onmousemove = () => { if (selected !== i) { selected = i; renderSuggest(); } };
-    row.onmousedown = (e) => { e.preventDefault(); selected = i; $('addressform').requestSubmit(); };
+    row.onmousedown = (e) => { e.preventDefault(); selected = i; submitInNewTab = e.metaKey || e.ctrlKey || e.button === 1; $('addressform').requestSubmit(); };
   });
   box.replaceChildren(...rows);
   address.setAttribute('aria-activedescendant', `sg-${selected}`);

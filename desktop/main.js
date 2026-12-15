@@ -984,7 +984,8 @@ async function setupExtensions() {
       const tab = newTab(details.url || homeUrl(), { activate: details.active !== false });
       return [tab.view.webContents, win];
     },
-    selectTab: (wc) => { if (getTab(wc.id)) switchTab(wc.id); },
+    // (Adding a tab makes the library select it; newTab decides that itself.)
+    selectTab: (wc) => { if (!addingTab && getTab(wc.id)) switchTab(wc.id); },
     removeTab: (wc) => { if (getTab(wc.id)) closeTab(wc.id); },
     createWindow: async (details) => {
       const urls = [].concat(details.url || homeUrl());
@@ -1361,7 +1362,8 @@ function stopCursorWatch() { clearInterval(cursorTimer); }
 // ---- Tabs ----------------------------------------------------------------------
 function getTab(id = activeId) { return tabs.find((t) => t.id === id); }
 
-function newTab(url = homeUrl(), { activate = true } = {}) {
+let addingTab = false;
+function newTab(url = homeUrl(), { activate = true, restore = null } = {}) {
   const view = new WebContentsView({
     // plugins: Chromium's own PDF viewer, so PDFs open in the tab instead of downloading.
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, plugins: true },
@@ -1426,8 +1428,9 @@ function newTab(url = homeUrl(), { activate = true } = {}) {
   });
 
   // Links that want a new window (target=_blank, window.open) open as a new tab.
-  wc.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) newTab(url);
+  wc.setWindowOpenHandler(({ url, disposition }) => {
+    // Cmd/Ctrl-click (or a middle click) opens the link behind this tab; other new windows come forward.
+    if (/^https?:/i.test(url)) newTab(url, { activate: disposition !== 'background-tab' });
     return { action: 'deny' };
   });
 
@@ -1442,10 +1445,32 @@ function newTab(url = homeUrl(), { activate = true } = {}) {
   wc.on('focus', () => {
     if (holdsAddress()) setImmediate(() => { if (holdsAddress()) focusAddress({ keep: true }); });
   });
+  // A tab opened behind takes the focus when its page starts (Chromium does that even for a hidden
+  // page): give it back, so what you type goes where you're looking.
+  wc.on('focus', () => {
+    if (tab.id === activeId || !tabs.includes(tab)) return;
+    setImmediate(() => {
+      if (tab.id === activeId || !win || win.isDestroyed()) return;
+      if (dock.editing) uiView?.webContents.focus();
+      else getTab()?.view.webContents.focus();
+    });
+  });
   wc.on('input-event', (_e, input) => { if (input.type === 'mouseDown') endAddressHold(tab); });
 
-  extensions?.addTab(wc, win);
-  wc.loadURL(url);
+  addingTab = true;
+  try {
+    extensions?.addTab(wc, win);
+    // Opened behind: the tab you're on stays the active one for extensions too.
+    const current = getTab()?.view.webContents;
+    if (!activate && current) extensions?.selectTab(current);
+  } finally { addingTab = false; }
+  // Esc stops a page that's loading (and still reaches the page).
+  wc.on('before-input-event', (_e, input) => {
+    if (input.type === 'keyDown' && input.key === 'Escape' && !input.control && !input.meta && !input.alt && !input.shift && tab.loading) wc.stop();
+  });
+  if (restore) {
+    Promise.resolve().then(() => wc.navigationHistory.restore(restore)).catch(() => { if (!wc.isDestroyed()) wc.loadURL(url); });
+  } else wc.loadURL(url);
   if (activate) switchTab(tab.id);
   else pushState();
   return tab;
@@ -1481,6 +1506,7 @@ function closeTab(id = activeId) {
   const i = tabs.findIndex((t) => t.id === id);
   if (i === -1) return;
   const [tab] = tabs.splice(i, 1);
+  rememberClosedTab(tab, i);
   const remove = () => {
     win.contentView.removeChildView(tab.view);
     extensions?.removeTab(tab.view.webContents);
@@ -1491,6 +1517,35 @@ function closeTab(id = activeId) {
   if (activeId === id) switchTab(tabs[Math.min(i, tabs.length - 1)].id);
   else pushState();
   remove();
+}
+
+// Recently closed tabs, so Cmd/Ctrl+Shift+T brings them back with their back/forward history.
+// Kept while the window is open (not saved).
+const closedTabs = [];
+function rememberClosedTab(tab, index) {
+  try {
+    const wc = tab.view.webContents;
+    const url = wc.getURL();
+    if (!url || url === NEWTAB_URL || url === 'about:blank') return;
+    const entries = wc.navigationHistory.getAllEntries()
+      .filter((e) => !e.url.startsWith('data:'))
+      .map(({ url: u, title }) => ({ url: u, title }));
+    if (!entries.length) return;
+    const active = wc.navigationHistory.getActiveIndex();
+    closedTabs.push({ url, index, entries, active: Math.max(0, Math.min(entries.length - 1, active)) });
+    if (closedTabs.length > 25) closedTabs.shift();
+  } catch { /* a page that never loaded */ }
+}
+function reopenClosedTab() {
+  const c = closedTabs.pop();
+  if (!c) return;
+  const tab = newTab(c.url, { restore: { entries: c.entries, index: c.active } });
+  moveTab(tab.id, c.index);
+}
+function goToTab(n) {
+  // 1–8: that tab; 9: the last one.
+  const t = n === 9 ? tabs[tabs.length - 1] : tabs[n - 1];
+  if (t && t.id !== activeId) switchTab(t.id);
 }
 
 function closeOtherTabs(keepId) {
@@ -1869,7 +1924,13 @@ ipcMain.on('ui', (event, action, arg) => {
   if (fromTopBar ? !['winClose', 'winMinimize', 'winMaximize'].includes(action) : event.sender !== uiView?.webContents) return;
   const wc = getTab()?.view.webContents;
   switch (action) {
-    case 'navigate': { const url = toUrl(String(arg || '')); if (url && wc) { wc.loadURL(url); wc.focus(); } break; }
+    case 'navigate': {
+      const newOne = typeof arg === 'object' && arg?.newTab;
+      const url = toUrl(String(typeof arg === 'object' ? arg?.text || '' : arg || ''));
+      if (url && newOne) newTab(url);
+      else if (url && wc) { wc.loadURL(url); wc.focus(); }
+      break;
+    }
     case 'back': wc?.navigationHistory.goBack(); break;
     case 'forward': wc?.navigationHistory.goForward(); break;
     case 'reload': reloadTab(); break;
@@ -2253,6 +2314,8 @@ function showTabMenu(id) {
     { type: 'separator' },
     { label: 'Close Tab', click: () => closeTab(id) },
     { label: 'Close Other Tabs', enabled: tabs.length > 1, click: () => closeOtherTabs(id) },
+    { type: 'separator' },
+    { label: 'Reopen Closed Tab', enabled: closedTabs.length > 0, click: reopenClosedTab },
   ]).popup({ callback: () => { dock.menuOpen = false; updateDock(); } });
 }
 
@@ -2302,6 +2365,59 @@ function showPageContextMenu(wc, p) {
 }
 
 // ---- Application menu (also provides the keyboard shortcuts) ----------------
+// A key that works without its own line in the menu (another key for something already there).
+const hidden = (label, accelerator, click) => ({ label, accelerator, click, visible: false, acceleratorWorksWhenHidden: true });
+
+// The keyboard shortcuts, for Help › Keyboard Shortcuts (a section of Settings). Made from the
+// menu, so the list always matches what the keys do.
+let menuShortcuts = [];
+const KEY_WORDS_MAC = { Cmd: '⌘', CmdOrCtrl: '⌘', Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Left: '←', Right: '→', Up: '↑', Down: '↓', Plus: '+', Delete: '⌦', Backspace: '⌫', PageUp: 'Page Up', PageDown: 'Page Down', Tab: '⇥', Enter: '↩', Escape: 'Esc' };
+const KEY_WORDS = { CmdOrCtrl: 'Ctrl', Cmd: 'Ctrl', Left: '←', Right: '→', Up: '↑', Down: '↓', Plus: '+', PageUp: 'Page Up', PageDown: 'Page Down', Escape: 'Esc' };
+function keyLabel(accelerator) {
+  const parts = accelerator.split(/\+(?!$)/);
+  // Cmd+} is Shift+Cmd+].
+  const shifted = { '}': ']', '{': '[' }[parts[parts.length - 1]];
+  if (shifted) parts.splice(-1, 1, 'Shift', shifted);
+  if (IS_MAC) {
+    const order = ['Ctrl', 'Alt', 'Shift', 'Cmd', 'CmdOrCtrl'];
+    const mods = parts.filter((k) => order.includes(k)).sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    const keys = parts.filter((k) => !order.includes(k));
+    return [...mods, ...keys].map((k) => KEY_WORDS_MAC[k] ?? k).join('');
+  }
+  return parts.map((k) => KEY_WORDS[k] ?? k).join('+');
+}
+function shortcutList(template) {
+  const groups = [];
+  for (const top of template) {
+    if (!Array.isArray(top.submenu)) continue;
+    const name = top.role === 'appMenu' ? APP_NAME : top.label;
+    const items = [];
+    const add = (label, key) => {
+      const row = items.find((r) => r.label === label);
+      if (row) { if (!row.keys.includes(key)) row.keys.push(key); } else items.push({ label, keys: [key] });
+    };
+    for (const it of top.submenu) {
+      if (!it.accelerator || !it.label) continue;
+      const label = it.label.replace(/…$/, '');
+      if (/^Tab \d$/.test(label)) { add('Go to Tab 1–8', IS_MAC ? '⌘1 – ⌘8' : 'Ctrl+1 – Ctrl+8'); continue; }
+      add(label === 'Last Tab' ? 'Go to Last Tab' : label, keyLabel(it.accelerator));
+    }
+    if (items.length) groups.push({ name, items });
+  }
+  // Keys that aren't in the menu.
+  groups.push({ name: 'In the address field', items: [
+    { label: 'Go to the address or search', keys: [IS_MAC ? '↩' : 'Enter'] },
+    { label: 'Open it in a new tab', keys: [IS_MAC ? '⌘↩' : 'Alt+Enter'] },
+    { label: 'Pick a suggestion', keys: ['↑', '↓'] },
+    { label: 'Back to the page', keys: ['Esc'] },
+  ] });
+  groups.push({ name: 'On a page', items: [
+    { label: 'Stop loading', keys: ['Esc'] },
+    { label: 'Open a link in a new tab', keys: [IS_MAC ? '⌘-click' : 'Ctrl+click'] },
+  ] });
+  return groups;
+}
+
 function buildMenu() {
   const template = [
     ...(IS_MAC ? [{
@@ -2321,15 +2437,18 @@ function buildMenu() {
         { label: 'New Tab', accelerator: 'CmdOrCtrl+T', click: () => newTab() },
         { id: 'new-private', label: 'New Private Window', accelerator: 'CmdOrCtrl+Shift+N', click: openPrivateWindow },
         { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => closeTab() },
+        ...(IS_MAC ? [] : [hidden('Close Tab', 'Ctrl+F4', () => closeTab())]),
+        { id: 'reopen-tab', label: 'Reopen Closed Tab', accelerator: 'CmdOrCtrl+Shift+T', click: reopenClosedTab },
         { type: 'separator' },
         { label: 'Open Location…', accelerator: 'CmdOrCtrl+L', click: () => focusAddress() },
-        { label: 'Open Location…', accelerator: 'F6', visible: false, acceleratorWorksWhenHidden: true, click: () => focusAddress() },
+        hidden('Open Location…', 'F6', () => focusAddress()),
+        ...(IS_MAC ? [] : ['Alt+D', 'Ctrl+E', 'Ctrl+K'].map((k) => hidden('Open Location…', k, () => focusAddress()))),
         { type: 'separator' },
         { id: 'print', label: 'Print…', accelerator: 'CmdOrCtrl+P', click: () => printPage() },
         { id: 'save-pdf', label: 'Save as PDF…', accelerator: 'CmdOrCtrl+Shift+P', click: () => savePageAsPdf() },
         { type: 'separator' },
         ...(IS_MAC ? [] : [{ id: 'settings', label: 'Settings', accelerator: 'Ctrl+,', click: () => openSettings() }, { type: 'separator' }]),
-        IS_MAC ? { role: 'close' } : { role: 'quit' },
+        IS_MAC ? { role: 'close', label: 'Close Window', accelerator: 'Cmd+Shift+W' } : { role: 'quit' },
       ],
     },
     {
@@ -2347,15 +2466,17 @@ function buildMenu() {
       label: 'View',
       submenu: [
         { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => reloadTab() },
-        { label: 'Reload', accelerator: 'F5', visible: false, acceleratorWorksWhenHidden: true, click: () => reloadTab() },
+        hidden('Reload', 'F5', () => reloadTab()),
+        ...(IS_MAC ? [] : [hidden('Hard Reload', 'Ctrl+F5', () => reloadTab(true))]),
         { label: 'Hard Reload', accelerator: 'CmdOrCtrl+Shift+R', click: () => reloadTab(true) },
         { type: 'separator' },
         { label: 'Zoom In', accelerator: 'CmdOrCtrl+=', click: () => zoom(0.5) },
-        { label: 'Zoom In', accelerator: 'CmdOrCtrl+Plus', visible: false, acceleratorWorksWhenHidden: true, click: () => zoom(0.5) },
+        hidden('Zoom In', 'CmdOrCtrl+Plus', () => zoom(0.5)),
         { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => zoom(-0.5) },
         { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', click: () => zoom(0) },
         { type: 'separator' },
         { label: 'Developer Tools', accelerator: IS_MAC ? 'Alt+Cmd+I' : 'Ctrl+Shift+I', click: () => getTab()?.view.webContents.toggleDevTools() },
+        ...(IS_MAC ? [] : [hidden('Developer Tools', 'F12', () => getTab()?.view.webContents.toggleDevTools())]),
         { role: 'togglefullscreen' },
         { type: 'separator' },
         { id: 'show-downloads', label: 'Downloads', accelerator: IS_MAC ? 'Cmd+Shift+J' : 'Ctrl+J', click: () => openLibrary('downloads') },
@@ -2371,6 +2492,10 @@ function buildMenu() {
         { type: 'separator' },
         { id: 'next-tab', label: 'Next Tab', accelerator: 'Ctrl+Tab', click: () => cycleTab(1) },
         { label: 'Previous Tab', accelerator: 'Ctrl+Shift+Tab', click: () => cycleTab(-1) },
+        ...[...(IS_MAC ? ['Alt+Cmd+Right', 'Cmd+}'] : []), 'Ctrl+PageDown'].map((k) => hidden('Next Tab', k, () => cycleTab(1))),
+        ...[...(IS_MAC ? ['Alt+Cmd+Left', 'Cmd+{'] : []), 'Ctrl+PageUp'].map((k) => hidden('Previous Tab', k, () => cycleTab(-1))),
+        ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => hidden(`Tab ${n}`, `CmdOrCtrl+${n}`, () => goToTab(n))),
+        hidden('Last Tab', 'CmdOrCtrl+9', () => goToTab(9)),
         { id: 'move-tab-left', label: 'Move Tab Left', accelerator: 'Ctrl+Shift+PageUp', click: () => moveTabBy(-1) },
         { id: 'move-tab-right', label: 'Move Tab Right', accelerator: 'Ctrl+Shift+PageDown', click: () => moveTabBy(1) },
       ],
@@ -2386,15 +2511,20 @@ function buildMenu() {
     },
     {
       label: 'History',
-      submenu: [{ id: 'clear-data', label: 'Clear Browsing Data…', accelerator: 'CmdOrCtrl+Shift+Delete', click: () => openSettings('privacy') }],
+      submenu: [{ id: 'clear-data', label: 'Clear Browsing Data…', accelerator: IS_MAC ? 'Cmd+Shift+Backspace' : 'Ctrl+Shift+Delete', click: () => openSettings('privacy') }],
     },
     ...(PRIVATE ? [] : [{ label: 'Profiles', submenu: profileMenuItems() }]),
     ...(IS_MAC ? [{ role: 'windowMenu' }] : []),
-    ...(IS_MAC || PRIVATE ? [] : [{ label: 'Help', submenu: [
-      { id: 'check-updates', label: 'Check for Updates…', click: checkForUpdatesNow },
-      { label: `About ${APP_NAME}`, click: () => openSettings('about') },
-    ] }]),
+    { role: 'help', label: 'Help', submenu: [
+      { id: 'shortcuts', label: 'Keyboard Shortcuts', accelerator: 'CmdOrCtrl+/', click: () => openSettings('shortcuts') },
+      ...(IS_MAC || PRIVATE ? [] : [
+        { type: 'separator' },
+        { id: 'check-updates', label: 'Check for Updates…', click: checkForUpdatesNow },
+        { label: `About ${APP_NAME}`, click: () => openSettings('about') },
+      ]),
+    ] },
   ];
+  menuShortcuts = shortcutList(template);
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
@@ -2460,6 +2590,7 @@ function settingsPageState() {
     searchEngine: getSetting('searchEngine'),
     toolbar: getSetting('toolbar'),
     toolbarHide: getSetting('toolbarHide'),
+    shortcuts: menuShortcuts,
     homePage: getSetting('homePage'),
     startShows: getSetting('startShows'),
     startFolder: parseFolder(getSetting('startFolder')),
