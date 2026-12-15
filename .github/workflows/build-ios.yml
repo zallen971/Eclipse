@@ -14,6 +14,12 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Use the newest Xcode (the app uses the iOS 27.1 SDK where it has it)
+        run: |
+          ls -d /Applications/Xcode*.app
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)"
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphone
       - name: Generate the Xcode project
         run: brew install xcodegen && cd ios && xcodegen
       - name: Build for the simulator
