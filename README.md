@@ -288,9 +288,9 @@ npm start          # run the browser
 electron-builder can only make each OS's installer on that OS (a Mac app must be built on a Mac).
 
 ```bash
-npm run dist:win     # on Windows → dist/Eclipse-Setup-0.3.5.exe
-npm run dist:mac     # on a Mac   → dist/Eclipse-0.3.5.dmg
-npm run dist:linux   # on Linux   → dist/Eclipse-0.3.5.AppImage and .deb
+npm run dist:win     # on Windows → dist/Eclipse-Setup-0.3.6.exe
+npm run dist:mac     # on a Mac   → dist/Eclipse-0.3.6.dmg
+npm run dist:linux   # on Linux   → dist/Eclipse-0.3.6.AppImage and .deb
 ```
 
 **Without owning all three computers:** the included workflow `.github/workflows/build-desktop.yml` builds all
