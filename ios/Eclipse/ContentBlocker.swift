@@ -1,0 +1,187 @@
+import Combine
+import Foundation
+import WebKit
+
+/// Built-in ad and tracker blocking, as on desktop: EasyList and EasyPrivacy, turned into WebKit
+/// content rules (FilterLists.swift) and applied to every tab.
+///
+/// - The lists are downloaded when the app first starts and refreshed every few days. WebKit keeps
+///   the compiled rules, so they work at once on later launches, offline too.
+/// - Settings › Privacy turns blocking off everywhere; the dock's menu turns it off for one site
+///   (and its subdomains). Both are the same settings as desktop's (`adblock`, `adblockAllow`), so
+///   they sync.
+@MainActor
+final class ContentBlocker: ObservableObject {
+    static let shared = ContentBlocker()
+
+    /// Bump when FilterLists changes how it converts, so the rules are rebuilt.
+    private static let version = 1
+    private static let identifiers = ["eclipse-blocking-network", "eclipse-blocking-hiding"]
+    private static let refreshAfter: TimeInterval = 4 * 24 * 3600
+
+    @Published private(set) var lists: [WKContentRuleList] = []
+    @Published private(set) var updating = false
+    @Published private(set) var lastError: String?
+    @Published private(set) var updated: Date? {
+        didSet { UserDefaults.standard.set(updated, forKey: "blockingUpdated") }
+    }
+    @Published private(set) var ruleCount: Int {
+        didSet { UserDefaults.standard.set(ruleCount, forKey: "blockingRules") }
+    }
+
+    /// Something changed what should be blocked where (lists, or the settings): tabs apply it again.
+    let changed = PassthroughSubject<Void, Never>()
+    private var cancellables = Set<AnyCancellable>()
+    private var started = false
+    /// The rules WebKit kept have been looked up (so we know whether to download).
+    private var ready = false
+
+    private init() {
+        updated = UserDefaults.standard.object(forKey: "blockingUpdated") as? Date
+        ruleCount = UserDefaults.standard.integer(forKey: "blockingRules")
+        // A sync from another device can change the settings too.
+        SettingsStore.shared.$values
+            .map { [$0["adblock"]?.value, $0["adblockAllow"]?.value] }
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in self?.changed.send() }
+            .store(in: &cancellables)
+    }
+
+    // MARK: Settings
+
+    var isOn: Bool { SettingsStore.shared.values["adblock"]?.value != "off" }
+
+    func setOn(_ on: Bool) {
+        SettingsStore.shared.set("adblock", on ? "on" : "off")
+        if on { updateIfNeeded() }
+    }
+
+    /// Sites where blocking is off (a site covers its subdomains).
+    var allowedSites: [String] {
+        SettingsStore.parseHosts(SettingsStore.shared.values["adblockAllow"]?.value ?? "[]") ?? []
+    }
+
+    static func siteKey(_ host: String) -> String {
+        var h = host.lowercased()
+        if h.hasPrefix("www.") { h.removeFirst(4) }
+        return h
+    }
+
+    func isAllowed(_ host: String?) -> Bool {
+        guard let host, !host.isEmpty else { return false }
+        let h = Self.siteKey(host)
+        return allowedSites.contains { h == $0 || h.hasSuffix("." + $0) }
+    }
+
+    /// Turns blocking on or off for a site. Turning it back on also clears a broader entry
+    /// (sub.example.com is blocked again even if example.com was allowed).
+    func setBlocking(_ block: Bool, for host: String) {
+        let h = Self.siteKey(host)
+        guard !h.isEmpty else { return }
+        var list = allowedSites.filter { $0 != h && !(block && h.hasSuffix("." + $0)) }
+        if !block { list.append(h) }
+        let enc = JSONEncoder()
+        enc.outputFormatting = .withoutEscapingSlashes
+        if let data = try? enc.encode(list.sorted()), let s = String(data: data, encoding: .utf8) {
+            SettingsStore.shared.set("adblockAllow", s)
+        }
+    }
+
+    // MARK: Applying
+
+    /// What a tab should use for a page at `url`.
+    func rules(for url: URL?) -> [WKContentRuleList] {
+        guard isOn, !isAllowed(url?.host) else { return [] }
+        return lists
+    }
+
+    /// Puts the right rules on a web view for the page it's going to. `applied`: what it has now.
+    func apply(to webView: WKWebView, for url: URL?, applied: inout [String]) {
+        let want = rules(for: url)
+        let ids = want.map(\.identifier)
+        guard applied != ids else { return }
+        let controller = webView.configuration.userContentController
+        controller.removeAllContentRuleLists()
+        for list in want { controller.add(list) }
+        applied = ids
+    }
+
+    // MARK: Lists
+
+    /// Loads the compiled rules WebKit kept, then refreshes them if they're old (or missing).
+    func start() {
+        guard !started else { return }
+        started = true
+        Task {
+            let store = WKContentRuleListStore.default()
+            var found: [WKContentRuleList] = []
+            if UserDefaults.standard.integer(forKey: "blockingVersion") == Self.version {
+                for id in Self.identifiers {
+                    if let list = try? await store?.contentRuleList(forIdentifier: id) { found.append(list) }
+                }
+            }
+            if found.count == Self.identifiers.count {
+                lists = found
+                changed.send()
+            }
+            ready = true
+            updateIfNeeded()
+        }
+    }
+
+    func updateIfNeeded() {
+        guard ready, isOn else { return }
+        let stale = updated.map { Date().timeIntervalSince($0) > Self.refreshAfter } ?? true
+        if lists.isEmpty || stale { update() }
+    }
+
+    /// Downloads the lists, converts and compiles them. Errors leave the current rules in place.
+    func update() {
+        guard !updating else { return }
+        updating = true
+        lastError = nil
+        Task {
+            defer { updating = false }
+            do {
+                var texts: [String] = []
+                for source in FilterLists.sources {
+                    var request = URLRequest(url: source, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+                    request.setValue("text/plain", forHTTPHeaderField: "Accept")
+                    let (data, response) = try await URLSession.shared.data(for: request)
+                    guard (response as? HTTPURLResponse)?.statusCode == 200, let text = String(data: data, encoding: .utf8) else {
+                        throw BlockingError("Couldn’t download \(source.lastPathComponent).")
+                    }
+                    texts.append(text)
+                }
+                // Converting takes a moment: off the main thread.
+                let downloaded = texts
+                let converted = await Task.detached(priority: .utility) { () -> (String?, String?, Int) in
+                    let c = FilterLists.convert(downloaded)
+                    return (FilterLists.json(c.network), FilterLists.json(c.cosmetic), c.network.count + c.cosmetic.count)
+                }.value
+                guard let network = converted.0, let hiding = converted.1 else { throw BlockingError("Couldn’t read the lists.") }
+                guard let store = WKContentRuleListStore.default() else { throw BlockingError("Content blocking isn’t available.") }
+                var compiled: [WKContentRuleList] = []
+                for (id, json) in zip(Self.identifiers, [network, hiding]) {
+                    guard let list = try await store.compileContentRuleList(forIdentifier: id, encodedContentRuleList: json) else {
+                        throw BlockingError("Couldn’t prepare the rules.")
+                    }
+                    compiled.append(list)
+                }
+                lists = compiled
+                ruleCount = converted.2
+                updated = Date()
+                UserDefaults.standard.set(Self.version, forKey: "blockingVersion")
+                changed.send()
+            } catch {
+                lastError = (error as? BlockingError)?.message ?? error.localizedDescription
+            }
+        }
+    }
+
+    struct BlockingError: Error {
+        let message: String
+        init(_ message: String) { self.message = message }
+    }
+}

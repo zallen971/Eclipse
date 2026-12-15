@@ -1,5 +1,6 @@
 # Compiles the iPhone app (for the simulator, unsigned) whenever ios/ changes, so a change that
 # doesn't build is caught here. It makes nothing to install; see ios/project.yml for building it.
+# It also tests the ad-blocking list conversion (ios/Tests/FilterLists) against the real lists.
 name: Build iOS
 
 on:
@@ -35,3 +36,7 @@ jobs:
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO ${EXTRA:+"$EXTRA"} build | tail -n 60
           exit ${PIPESTATUS[0]}
+      - name: Test ad-blocking list conversion (with the real lists, compiled by WebKit)
+        run: |
+          swiftc -O ios/Eclipse/FilterLists.swift ios/Tests/FilterLists/main.swift -framework WebKit -o "$RUNNER_TEMP/fltest"
+          "$RUNNER_TEMP/fltest"

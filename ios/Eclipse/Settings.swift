@@ -98,6 +98,15 @@ final class SettingsStore: ObservableObject {
         return f
     }
 
+    /// Sites as JSON, e.g. ["example.com"] (where ad blocking is off), as on desktop.
+    static func parseHosts(_ s: String) -> [String]? {
+        guard let a = try? JSONDecoder().decode([String].self, from: Data(s.utf8)), a.count <= 5000 else { return nil }
+        let ok = a.allSatisfy { h in
+            !h.isEmpty && h.count <= 253 && h.allSatisfy { ($0.isASCII && ($0.isLetter || $0.isNumber)) || $0 == "." || $0 == "-" }
+        }
+        return ok ? a : nil
+    }
+
     static func isValid(_ name: String, _ value: String) -> Bool {
         switch name {
         case "searchEngine": return SearchEngine(rawValue: value) != nil
@@ -105,6 +114,8 @@ final class SettingsStore: ObservableObject {
             return value == "newtab" || value.range(of: #"^https?://\S+$"#, options: [.regularExpression, .caseInsensitive]) != nil
         case "startShows": return StartShows(rawValue: value) != nil
         case "startFolder": return value.isEmpty || decodeFolder(value) != nil
+        case "adblock": return value == "on" || value == "off"
+        case "adblockAllow": return parseHosts(value) != nil
         default: return false
         }
     }
@@ -132,12 +143,13 @@ final class SettingsStore: ObservableObject {
 
 // MARK: - The sheet
 
-enum SettingsPage: Hashable { case clearData, sync, permissions }
+enum SettingsPage: Hashable { case clearData, sync, permissions, blocking }
 
 @MainActor
 struct SettingsView: View {
     @ObservedObject var model: BrowserModel
     @ObservedObject var sync: SyncEngine
+    @ObservedObject private var blocker = ContentBlocker.shared
     var startAt: SettingsPage?
     @ObservedObject private var settings = SettingsStore.shared
     @Environment(\.dismiss) private var dismiss
@@ -229,12 +241,15 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    NavigationLink(value: SettingsPage.blocking) {
+                        LabeledContent("Ad and Tracker Blocking", value: blocker.isOn ? "On" : "Off")
+                    }
                     NavigationLink("Site Permissions", value: SettingsPage.permissions)
                     NavigationLink("Clear Browsing Data", value: SettingsPage.clearData)
                 } header: {
                     Text("Privacy")
                 } footer: {
-                    Text("When a site asks for your location, camera or microphone, your answer is remembered for that site.")
+                    Text("Ads and trackers are blocked on every site unless you turn it off. When a site asks for your location, camera or microphone, your answer is remembered for that site.")
                 }
 
                 Section {
@@ -261,6 +276,7 @@ struct SettingsView: View {
                 case .clearData: ClearDataView(model: model, sync: sync)
                 case .sync: SyncView(sync: sync)
                 case .permissions: SitePermissionsView(store: .shared)
+                case .blocking: BlockingView(blocker: .shared, settings: .shared)
                 }
             }
         }
@@ -421,5 +437,64 @@ struct ClearDataView: View {
                 Text(detail).font(.footnote).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// Settings › Privacy › Ad and Tracker Blocking.
+@MainActor
+struct BlockingView: View {
+    @ObservedObject var blocker: ContentBlocker
+    @ObservedObject var settings: SettingsStore
+
+    var body: some View {
+        let sites = blocker.allowedSites
+        Form {
+            Section {
+                Toggle("Block Ads and Trackers", isOn: Binding(get: { blocker.isOn }, set: { blocker.setOn($0) }))
+            } footer: {
+                Text("Uses EasyList and EasyPrivacy, the lists \(BrowserSettings.appName) uses on a computer. They’re downloaded when you first turn this on and refreshed every few days. Pages you open yourself are never blocked.")
+            }
+            if blocker.isOn {
+                Section {
+                    LabeledContent("Lists", value: status)
+                    Button {
+                        blocker.update()
+                    } label: {
+                        HStack {
+                            Text("Update Now")
+                            Spacer()
+                            if blocker.updating { ProgressView() }
+                        }
+                    }
+                    .disabled(blocker.updating)
+                } footer: {
+                    if let error = blocker.lastError { Text(error) }
+                }
+                Section {
+                    if sites.isEmpty {
+                        Text("None").foregroundStyle(.secondary)
+                    }
+                    ForEach(sites, id: \.self) { site in
+                        Text(site)
+                            .swipeActions {
+                                Button("Block", role: .destructive) { blocker.setBlocking(true, for: site) }
+                            }
+                    }
+                } header: {
+                    Text("Blocking Is Off For")
+                } footer: {
+                    Text("Turn blocking off for a site from the dock’s menu (touch and hold the dock) while you’re on it. Swipe a site here to block on it again. These follow your other devices if Sync is on.")
+                }
+            }
+        }
+        .navigationTitle("Ad and Tracker Blocking")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var status: String {
+        if blocker.updating { return "Updating…" }
+        guard let updated = blocker.updated, !blocker.lists.isEmpty else { return "Not downloaded yet" }
+        let rules = blocker.ruleCount.formatted()
+        return "\(rules) rules, \(updated.formatted(.relative(presentation: .named)))"
     }
 }

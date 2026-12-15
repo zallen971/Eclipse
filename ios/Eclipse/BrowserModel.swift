@@ -42,11 +42,30 @@ struct Suggestion: Identifiable, Hashable {
     let completes: Bool
 }
 
+/// A tab as saved between launches: where it was, and its back/forward list (WebKit's own data).
+struct SavedTab: Codable {
+    var url: URL?
+    var title: String
+    var state: Data?
+}
+
+struct SavedTabs: Codable {
+    var tabs: [SavedTab]
+    var active: Int
+}
+
 /// All open tabs, bookmarks, history and downloads. Owns the logic; the views only display it.
 @MainActor
 final class BrowserModel: ObservableObject {
-    @Published var tabs: [BrowserTab] = []
-    @Published var activeID: UUID?
+    @Published var tabs: [BrowserTab] = [] {
+        didSet { saveTabsSoon() }
+    }
+    @Published var activeID: UUID? {
+        didSet {
+            active?.restoreIfNeeded() // a tab from the last launch loads when you first go to it
+            saveTabsSoon()
+        }
+    }
     @Published var bookmarks: [Bookmark] = [] {
         didSet { saveBookmarks() }
     }
@@ -72,6 +91,7 @@ final class BrowserModel: ObservableObject {
     private let bookmarksKey = "bookmarks"
     private let historyLimit = 5000
     private var historySave: DispatchWorkItem?
+    private var tabsSave: DispatchWorkItem?
     private var scrollTravel: CGFloat = 0
 
     init() {
@@ -97,7 +117,50 @@ final class BrowserModel: ObservableObject {
         }
         sync.model = self
         SettingsStore.shared.onChange = { [weak self] in self?.sync.syncSoon() }
-        newTab()
+        ContentBlocker.shared.start() // ad and tracker blocking: the rules WebKit kept, refreshed if old
+        restoreTabs()
+        if tabs.isEmpty { newTab() }
+    }
+
+    // MARK: Saved tabs
+
+    /// Your tabs are saved as you go and come back when the app is opened again. Only the tab you
+    /// were on loads at once; the others load when you go to them. Private tabs are never saved.
+    private static var tabsFile: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return dir.appendingPathComponent("tabs.json")
+    }
+
+    private func restoreTabs() {
+        guard let data = try? Data(contentsOf: Self.tabsFile),
+              let saved = try? JSONDecoder().decode(SavedTabs.self, from: data), !saved.tabs.isEmpty else { return }
+        let restored = saved.tabs.prefix(Self.savedTabsLimit).map { BrowserTab(restoring: $0, browser: self) }
+        tabs = Array(restored)
+        activeID = tabs[min(max(saved.active, 0), tabs.count - 1)].id
+    }
+
+    private static let savedTabsLimit = 200
+
+    /// Saves a second after the last change (and at once when the app goes to the background).
+    func saveTabsSoon() {
+        tabsSave?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.saveTabs() }
+        tabsSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
+    }
+
+    func saveTabs() {
+        tabsSave?.cancel()
+        tabsSave = nil
+        // In private browsing, your own tabs are the ones set aside.
+        let list = isPrivate ? savedTabs : tabs
+        let current = isPrivate ? savedActiveID : activeID
+        let saved = SavedTabs(tabs: list.prefix(Self.savedTabsLimit).map { $0.saved },
+                              active: list.firstIndex(where: { $0.id == current }) ?? 0)
+        guard let data = try? JSONEncoder().encode(saved) else { return }
+        let file = Self.tabsFile
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     // MARK: Tabs
@@ -484,11 +547,21 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
 
     private var cancellables = Set<AnyCancellable>()
     private var lastOffsetY: CGFloat = 0
+    /// A tab from the last launch that hasn't loaded yet (it loads when you go to it).
+    private var pending: SavedTab?
+    /// Coming back to a saved page isn't a new visit.
+    private var restoredURL: URL?
+    /// The blocking rules on this tab now (ContentBlocker).
+    private var appliedRules: [String] = []
 
     /// True while showing the start page (nothing loaded yet).
     var isStartPage: Bool { url == nil && !isLoading && error == nil }
 
-    init(url: URL?, browser: BrowserModel, isPrivate: Bool = false) {
+    convenience init(restoring saved: SavedTab, browser: BrowserModel) {
+        self.init(url: nil, browser: browser, restoring: saved)
+    }
+
+    init(url: URL?, browser: BrowserModel, isPrivate: Bool = false, restoring: SavedTab? = nil) {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         if isPrivate { config.websiteDataStore = browser.privateDataStore ?? .nonPersistent() }
@@ -530,8 +603,10 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
             .removeDuplicates()
             .sink { [weak self] url in
                 guard let self else { return }
-                if !self.isPrivate { self.browser?.recordVisit(url, title: self.webView.title ?? "") }
                 self.snapshot = nil // the old picture no longer matches
+                if !self.isPrivate { self.browser?.saveTabsSoon() }
+                if url == self.restoredURL { self.restoredURL = nil; return }
+                if !self.isPrivate { self.browser?.recordVisit(url, title: self.webView.title ?? "") }
             }
             .store(in: &cancellables)
         webView.publisher(for: \.title)
@@ -541,12 +616,56 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
             }
             .store(in: &cancellables)
 
+        // Ad and tracker blocking: the rules for the page, and again when the lists or settings change.
+        applyBlocking(for: url ?? restoring?.url)
+        ContentBlocker.shared.changed
+            .sink { [weak self] in
+                guard let self else { return }
+                self.applyBlocking(for: self.webView.url ?? self.url)
+            }
+            .store(in: &cancellables)
+
         // Scrolling down a page lets the dock rest; scrolling up wakes it.
         webView.scrollView.publisher(for: \.contentOffset)
             .sink { [weak self] offset in self?.scrolled(to: offset.y) }
             .store(in: &cancellables)
 
-        if let url { load(url) }
+        if let restoring {
+            // Shown in the tab spread and the address until it loads.
+            pending = restoring
+            restoredURL = restoring.url
+            self.url = restoring.url
+            self.title = restoring.title
+        } else if let url {
+            load(url)
+        }
+    }
+
+    private func applyBlocking(for url: URL?) {
+        ContentBlocker.shared.apply(to: webView, for: url, applied: &appliedRules)
+    }
+
+    /// Turns blocking on or off for this tab's site, and reloads so it takes effect.
+    func setBlocking(_ block: Bool) {
+        guard let host = webView.url?.host else { return }
+        ContentBlocker.shared.setBlocking(block, for: host) // tabs re-apply via `changed`
+        applyBlocking(for: webView.url)
+        webView.reload()
+    }
+
+    /// A tab from the last launch: load it now, with its back/forward list.
+    func restoreIfNeeded() {
+        guard let saved = pending else { return }
+        pending = nil
+        if let state = saved.state { webView.interactionState = state }
+        if webView.url == nil, let url = saved.url { load(url) } // no saved list, or WebKit didn't take it
+    }
+
+    /// What's saved for this tab between launches.
+    var saved: SavedTab {
+        if let pending { return pending }
+        let url = webView.url ?? (error != nil ? failedURL : nil)
+        return SavedTab(url: url, title: webView.title ?? title, state: url == nil ? nil : webView.interactionState as? Data)
     }
 
     func load(_ url: URL) {
@@ -642,6 +761,8 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
             return .cancel
         }
         if navigationAction.shouldPerformDownload { return .download }
+        // A new page: the blocking rules for its site (off where you've turned blocking off).
+        if navigationAction.targetFrame?.isMainFrame == true { applyBlocking(for: navigationAction.request.url) }
         return .allow
     }
 

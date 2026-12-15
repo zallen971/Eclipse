@@ -30,8 +30,12 @@ struct ContentView: View {
         // Sync when you come back to the app, and before it goes to the background.
         .onChange(of: scenePhase, initial: true) { _, phase in
             switch phase {
-            case .active: model.sync.appBecameActive()
-            case .background: model.sync.appWentToBackground()
+            case .active:
+                model.sync.appBecameActive()
+                ContentBlocker.shared.updateIfNeeded() // the lists are refreshed every few days
+            case .background:
+                model.saveTabs() // the app may be closed while it's away
+                model.sync.appWentToBackground()
             default: break
             }
         }
@@ -510,6 +514,14 @@ struct BrowserScreen: View {
             Button("Find on Page", systemImage: "doc.text.magnifyingglass") { tab.showFind() }
             ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
             Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = url }
+            // Ad and tracker blocking for this site (when it's on at all).
+            if ContentBlocker.shared.isOn, let host = url.host, ["http", "https"].contains(url.scheme ?? "") {
+                if ContentBlocker.shared.isAllowed(host) {
+                    Button("Turn On Blocking for This Site", systemImage: "shield") { tab.setBlocking(true) }
+                } else {
+                    Button("Turn Off Blocking for This Site", systemImage: "shield.slash") { tab.setBlocking(false) }
+                }
+            }
         }
         Button("Forward", systemImage: "chevron.forward") { tab.webView.goForward() }
             .disabled(!tab.canGoForward)
