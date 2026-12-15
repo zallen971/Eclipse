@@ -186,6 +186,8 @@ func browse(with lists: [WKContentRuleList], hiding: [[String: Any]]) {
     check("opening a tracker's site yourself still works", opened == nil, opened.map { "\($0)" } ?? (web.url?.absoluteString ?? ""))
 
     // Sites' hiding rules with a plain class name: make that element on that site, and look.
+    // (With a doctype, as real pages have: without one, WebKit doesn't match class names with
+    // capitals from these rules.)
     let simple = hiding.filter { r in
         let sel = ((r["action"] as? [String: Any])?["selector"] as? String) ?? ""
         return sel.hasPrefix(".") && sel.count > 3 && sel.dropFirst().allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
@@ -195,15 +197,13 @@ func browse(with lists: [WKContentRuleList], hiding: [[String: Any]]) {
         guard let sel = (r["action"] as? [String: Any])?["selector"] as? String,
               let site = (trig(r)["if-domain"] as? [String])?.first?.dropFirst() else { continue }
         let cls = String(sel.dropFirst())
-        _ = load { web.loadHTMLString("<div class=\"\(cls)\">ad</div><div class=\"keep\">text</div>", baseURL: URL(string: "https://\(site)/")!) }
+        _ = load { web.loadHTMLString("<!DOCTYPE html><div class=\"\(cls)\">ad</div><div class=\"keep\">text</div>", baseURL: URL(string: "https://\(site)/")!) }
         let shown = js("await new Promise(r => setTimeout(r, 300)); return getComputedStyle(document.querySelector('.\(cls)')).display + ',' + getComputedStyle(document.querySelector('.keep')).display") as? String
         tried += 1
         if shown == "none,block" { hidden += 1 }
         print("      \(sel) on \(site): \(shown ?? "no answer")")
     }
     check("sites' hiding rules hide", tried > 0 && hidden == tried, "\(hidden) of \(tried)")
-    hidingDiagnostics()
-    matrixDiagnostics()
 }
 
 // Site × class name × whether the element is in the page as loaded or added after.
@@ -262,39 +262,6 @@ func siteDiagnostics(hiding: [[String: Any]], site: String, cls: String) {
         web.callAsyncJavaScript("await new Promise(r => setTimeout(r, 300)); return getComputedStyle(document.querySelector('.\(cls)')).display", arguments: [:], in: nil, in: .page) { r in if case .success(let v) = r { out = v }; fin = true }
         spin(until: { fin }, timeout: 30)
         print("DIAG \(label) (\(rules.count)): \(out ?? "no answer")")
-    }
-}
-
-// Which kinds of hiding rule WebKit applies, on a page from loadHTMLString and on a real page.
-func hidingDiagnostics() {
-    let rules = """
-    [{"trigger":{"url-filter":".*"},"action":{"type":"css-display-none","selector":".everywhere"}},
-     {"trigger":{"url-filter":".*","if-domain":["*example.com"]},"action":{"type":"css-display-none","selector":".ifdomain"}},
-     {"trigger":{"url-filter":"example\\\\.com"},"action":{"type":"css-display-none","selector":".byurl"}},
-     {"trigger":{"url-filter":".*","if-top-url":["https://example.com"]},"action":{"type":"css-display-none","selector":".bytopurl"}}]
-    """
-    var done = false
-    var list: WKContentRuleList?
-    var err: Error?
-    WKContentRuleListStore.default()!.compileContentRuleList(forIdentifier: "diag", encodedContentRuleList: rules) { l, e in list = l; err = e; done = true }
-    spin(until: { done }, timeout: 60)
-    guard let list else { print("DIAG compile failed: \(String(describing: err))"); return }
-    let config = WKWebViewConfiguration()
-    config.userContentController.add(list)
-    let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
-    let loader = Loader()
-    web.navigationDelegate = loader
-    let probe = "for (const c of ['everywhere','ifdomain','byurl','bytopurl','none']) { const d = document.createElement('div'); d.className = c; document.body.appendChild(d); } await new Promise(r => setTimeout(r, 300)); return ['everywhere','ifdomain','byurl','bytopurl','none'].map(c => c + '=' + getComputedStyle(document.querySelector('.' + c)).display).join(' ');"
-    for (label, go) in [("loadHTMLString https://example.com/", { _ = web.loadHTMLString("<body></body>", baseURL: URL(string: "https://example.com/")!) }),
-                        ("real https://example.com/", { _ = web.load(URLRequest(url: URL(string: "https://example.com/")!)) })] as [(String, () -> Void)] {
-        loader.finished = false; loader.failure = nil
-        go()
-        spin(until: { loader.finished }, timeout: 60)
-        var out: Any?
-        var fin = false
-        web.callAsyncJavaScript(probe, arguments: [:], in: nil, in: .page) { r in if case .success(let v) = r { out = v }; fin = true }
-        spin(until: { fin }, timeout: 30)
-        print("DIAG \(label): \(out ?? "no answer") \(loader.failure.map { "\($0)" } ?? "")")
     }
 }
 
