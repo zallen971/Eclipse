@@ -185,20 +185,23 @@ func browse(with lists: [WKContentRuleList], hiding: [[String: Any]]) {
     let opened = load { web.load(URLRequest(url: URL(string: "https://www.google-analytics.com/")!)) }
     check("opening a tracker's site yourself still works", opened == nil, opened.map { "\($0)" } ?? (web.url?.absoluteString ?? ""))
 
-    // A site's hiding rule with a plain class name: make that element on that site, and look.
-    let simple = hiding.first { r in
+    // Sites' hiding rules with a plain class name: make that element on that site, and look.
+    let simple = hiding.filter { r in
         let sel = ((r["action"] as? [String: Any])?["selector"] as? String) ?? ""
-        return sel.hasPrefix(".") && sel.dropFirst().allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        return sel.hasPrefix(".") && sel.count > 3 && sel.dropFirst().allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
     }
-    if let r = simple, let sel = (r["action"] as? [String: Any])?["selector"] as? String,
-       let site = (trig(r)["if-domain"] as? [String])?.first?.dropFirst() {
+    var hidden = 0, tried = 0
+    for r in simple.prefix(200).enumerated().filter({ $0.offset % 40 == 0 }).map(\.element) {
+        guard let sel = (r["action"] as? [String: Any])?["selector"] as? String,
+              let site = (trig(r)["if-domain"] as? [String])?.first?.dropFirst() else { continue }
         let cls = String(sel.dropFirst())
         _ = load { web.loadHTMLString("<div class=\"\(cls)\">ad</div><div class=\"keep\">text</div>", baseURL: URL(string: "https://\(site)/")!) }
-        let shown = js("return getComputedStyle(document.querySelector('.\(cls)')).display + ',' + getComputedStyle(document.querySelector('.keep')).display") as? String
-        check("a site's hiding rule hides (\(sel) on \(site))", shown == "none,block", shown ?? "no answer")
-    } else {
-        check("found a simple hiding rule to try", false)
+        let shown = js("await new Promise(r => setTimeout(r, 300)); return getComputedStyle(document.querySelector('.\(cls)')).display + ',' + getComputedStyle(document.querySelector('.keep')).display") as? String
+        tried += 1
+        if shown == "none,block" { hidden += 1 }
+        print("      \(sel) on \(site): \(shown ?? "no answer")")
     }
+    check("sites' hiding rules hide", tried > 0 && hidden == tried, "\(hidden) of \(tried)")
     hidingDiagnostics()
 }
 
