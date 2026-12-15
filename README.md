@@ -209,7 +209,7 @@ copy started with `npm start`. Updates come from this repository's
 - Bookmarks (the star in the dock, or Ctrl/Cmd+D), shown as favorites on the new-tab page
 - A friendly error page with retry
 - **Desktop:** keyboard shortcuts (below), zoom, right-click menu (open link in new tab, copy link, search for selection, Inspect), developer tools, full-screen video, and PDFs (below)
-- **iOS:** pull to refresh, swipe from the edge to go back/forward, light/dark mode
+- **iOS:** pull to refresh, swipe from the edge to go back/forward, light/dark mode, private browsing, History
 
 **Keyboard shortcuts (desktop).** Help › Keyboard Shortcuts (Ctrl/Cmd+/) lists them all, in Settings; the list
 is made from the menus, so it always matches. The main ones (Cmd on Mac, Ctrl elsewhere): **T** new tab ·
@@ -231,6 +231,27 @@ for that site, so it doesn't ask again (in a private window, only until the wind
 the question without answering; the site gets a no for now and can ask again next time. Settings › Privacy ›
 Site permissions lists your answers, where you can switch one between Allowed and Blocked or Forget it.
 They're stored on this computer, per profile, in `site-permissions.json` (not synced).
+
+**Site permissions (iOS).** Location, camera and microphone work the same way: the first time a site asks, an
+alert offers **Allow** or **Block**, and the answer is remembered for that site. (The first time any site uses
+one, iOS also asks once whether Eclipse may use it.) Settings › Privacy › Site Permissions lists the answers,
+to change or forget; Clear Browsing Data has a *Site permissions* option. Location goes through a small bridge
+to Core Location, since WebKit has no public way to answer a site's location request; a site sees an ordinary
+`navigator.geolocation`. Code: `ios/Eclipse/SitePermissions.swift`.
+
+**History.** Desktop: History › Show History (Cmd+Y on a Mac, Ctrl+H elsewhere) or the History tab in the
+library. iOS: the History tab in the library, or History in the dock's menu. Pages are listed newest first,
+grouped by day, with a search field; open one, open it in a new tab, or remove it (right-click on desktop,
+touch and hold on iOS). Removing a page also removes it on your other synced devices. *Clear browsing data*
+is at the bottom of the list. Private browsing doesn't add to History.
+
+**Private browsing (iOS).** In the dock's menu, **Private Browsing**. Your tabs are set aside and private ones
+open, with their own temporary cookies and site data; pages aren't added to History, and answers to permission
+questions last only until you leave. A hand badge shows in the dock. **Leave Private Browsing** in the same menu
+closes the private tabs, forgets what they stored, and brings your tabs back.
+
+**Dark mode and websites (desktop).** In dark mode, a site that doesn't support dark mode shows on white, as
+in other browsers. Eclipse's own pages follow the system.
 
 **About extensions.** Support comes from the open-source (MIT) libraries
 [electron-chrome-extensions](https://github.com/samuelmaddock/electron-browser-shell) and electron-chrome-web-store.
