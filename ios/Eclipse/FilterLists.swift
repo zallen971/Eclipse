@@ -25,14 +25,24 @@ enum FilterLists {
     static let maxRules = 150_000
 
     struct Converted {
-        /// Blocking (and exception) rules for addresses.
-        var network: [[String: Any]] = []
+        /// Address rules that block, and exceptions that undo them.
+        var blocks: [[String: Any]] = []
+        var exceptions: [[String: Any]] = []
         /// Element-hiding rules.
         var cosmetic: [[String: Any]] = []
         var skipped = 0
-        /// Of the address rules: how many block, and how many are exceptions.
-        var blocks = 0
-        var exceptions = 0
+
+        /// The address rules as WebKit lists. They're more than one list can hold, so the blocks are
+        /// split across lists, each ending with all the exceptions (an exception only undoes rules
+        /// before it in its own list).
+        var networkLists: [[[String: Any]]] {
+            let room = max(1000, maxRules - exceptions.count)
+            return stride(from: 0, to: max(blocks.count, 1), by: room).map { start in
+                Array(blocks[start..<min(start + room, blocks.count)]) + exceptions
+            }
+        }
+
+        var ruleCount: Int { blocks.count + exceptions.count + cosmetic.count }
     }
 
     static func convert(_ lists: [String]) -> Converted {
@@ -79,12 +89,8 @@ enum FilterLists {
         }
 
         var out = Converted()
-        // Over WebKit's limit: leave out block rules, never exceptions (they keep sites working).
-        let room = max(0, maxRules - exceptions.count)
-        if blocks.count > room { skipped += blocks.count - room }
-        out.network = Array(blocks.prefix(room)) + Array(exceptions.prefix(maxRules))
-        out.blocks = min(blocks.count, room)
-        out.exceptions = min(exceptions.count, maxRules)
+        out.blocks = blocks
+        out.exceptions = Array(exceptions.prefix(maxRules - 1000))
         for selector in hidingOrder {
             let sites = Array(Set(hiding[selector] ?? []).filter { !exemptHiding.contains("\($0)#\(selector)") }).sorted()
             if sites.isEmpty { continue }

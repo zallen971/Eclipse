@@ -16,7 +16,11 @@ final class ContentBlocker: ObservableObject {
 
     /// Bump when FilterLists changes how it converts, so the rules are rebuilt.
     private static let version = 1
-    private static let identifiers = ["eclipse-blocking-network", "eclipse-blocking-hiding"]
+    /// The compiled lists' names in WebKit's store (the address rules take more than one list).
+    private var identifiers: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "blockingLists") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: "blockingLists") }
+    }
     private static let refreshAfter: TimeInterval = 4 * 24 * 3600
 
     @Published private(set) var lists: [WKContentRuleList] = []
@@ -116,12 +120,13 @@ final class ContentBlocker: ObservableObject {
         Task {
             let store = WKContentRuleListStore.default()
             var found: [WKContentRuleList] = []
+            let ids = identifiers
             if UserDefaults.standard.integer(forKey: "blockingVersion") == Self.version {
-                for id in Self.identifiers {
+                for id in ids {
                     if let list = try? await store?.contentRuleList(forIdentifier: id) { found.append(list) }
                 }
             }
-            if found.count == Self.identifiers.count {
+            if !ids.isEmpty && found.count == ids.count {
                 lists = found
                 changed.send()
             }
@@ -156,21 +161,29 @@ final class ContentBlocker: ObservableObject {
                 }
                 // Converting takes a moment: off the main thread.
                 let downloaded = texts
-                let converted = await Task.detached(priority: .utility) { () -> (String?, String?, Int) in
+                let converted = await Task.detached(priority: .utility) { () -> ([String?], Int) in
                     let c = FilterLists.convert(downloaded)
-                    return (FilterLists.json(c.network), FilterLists.json(c.cosmetic), c.network.count + c.cosmetic.count)
+                    return ((c.networkLists + [c.cosmetic]).map { FilterLists.json($0) }, c.ruleCount)
                 }.value
-                guard let network = converted.0, let hiding = converted.1 else { throw BlockingError("Couldn’t read the lists.") }
+                let jsons = converted.0.compactMap { $0 }
+                guard jsons.count == converted.0.count, !jsons.isEmpty else { throw BlockingError("Couldn’t read the lists.") }
                 guard let store = WKContentRuleListStore.default() else { throw BlockingError("Content blocking isn’t available.") }
+                // Address lists, then the hiding rules.
+                let ids = jsons.indices.map { $0 == jsons.count - 1 ? "eclipse-blocking-hiding" : "eclipse-blocking-\($0 + 1)" }
                 var compiled: [WKContentRuleList] = []
-                for (id, json) in zip(Self.identifiers, [network, hiding]) {
+                for (id, json) in zip(ids, jsons) {
                     guard let list = try await store.compileContentRuleList(forIdentifier: id, encodedContentRuleList: json) else {
                         throw BlockingError("Couldn’t prepare the rules.")
                     }
                     compiled.append(list)
                 }
+                // Lists from before that aren't needed now (the lists got shorter, or older names).
+                for old in Set(identifiers + ["eclipse-blocking-network"]).subtracting(ids) {
+                    try? await store.removeContentRuleList(forIdentifier: old)
+                }
+                identifiers = ids
                 lists = compiled
-                ruleCount = converted.2
+                ruleCount = converted.1
                 updated = Date()
                 UserDefaults.standard.set(Self.version, forKey: "blockingVersion")
                 changed.send()

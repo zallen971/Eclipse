@@ -39,9 +39,13 @@ let anchored = FilterLists.urlFilter("|https://ads.")!
 check("| anchors to the start", matches(anchored, "https://ads.example.com/") && !matches(anchored, "https://x.com/?u=https://ads.x"), anchored)
 
 check("regular-expression rules are skipped", FilterLists.networkRules("/banner[0-9]+/") == nil)
-check("unsupported options are skipped", FilterLists.networkRules("||example.com^$csp=script-src 'none'") == nil
-      && FilterLists.networkRules("||example.com^$redirect=noopjs") == nil
-      && FilterLists.networkRules("||example.com^$removeparam=utm") == nil)
+for rule in ["||example.com^$csp=script-src 'none'", "||example.com^$redirect=noopjs", "||example.com^$removeparam=utm",
+             "||example.com^$script,redirect-rule=noop.js"] {
+    check("unsupported option skipped: \(rule)", FilterLists.networkRules(rule) == nil)
+}
+let pathOnly = FilterLists.networkRules("/banner/ad.") ?? []
+check("no type, no site: one rule, not frames", pathOnly.count == 1
+      && !((trig(pathOnly.first ?? [:])["resource-type"] as? [String]) ?? ["document"]).contains("document"))
 check("very short patterns are skipped", FilterLists.networkRules("ad") == nil && FilterLists.networkRules("*") == nil)
 check("blocking a whole page is skipped", FilterLists.networkRules("||example.com^$document") == nil)
 
@@ -69,6 +73,7 @@ let sample = FilterLists.convert(["""
 ! comment
 [Adblock Plus 2.0]
 ||ads.example^
+||ads.example^
 @@||ads.example/ok.js
 example.com,example.org##.ad-banner
 example.net##.ad-banner
@@ -77,8 +82,8 @@ other.com#@#.ad-banner
 example.com##div:has(> .ad)
 example.com#?#.x:-abp-contains(ad)
 """])
-let net = sample.network.map(action)
-check("exceptions come after blocks", net == ["block", "block", "ignore-previous-rules"], "\(net)")
+let net = sample.networkLists.flatMap { $0 }.map(action)
+check("exceptions come after blocks (and duplicate lines count once)", net == ["block", "block", "ignore-previous-rules"], "\(net)")
 check("hiding rules for named sites only", sample.cosmetic.count == 1, "\(sample.cosmetic.count)")
 check("…one rule per selector, all its sites", (trig(sample.cosmetic.first ?? [:])["if-domain"] as? [String]) == ["*example.com", "*example.net", "*example.org"])
 
@@ -99,25 +104,31 @@ for source in FilterLists.sources {
 if texts.count == FilterLists.sources.count {
     var t = Date()
     let converted = FilterLists.convert(texts)
-    print(String(format: "      converted in %.1fs: %d address rules, %d hiding rules, %d skipped",
-                 Date().timeIntervalSince(t), converted.network.count, converted.cosmetic.count, converted.skipped))
-    check("address rules within WebKit's limit", converted.network.count > 10_000 && converted.network.count <= FilterLists.maxRules)
+    let lists = converted.networkLists
+    print(String(format: "      converted in %.1fs: %d block rules, %d exceptions (in %d lists), %d hiding rules, %d skipped",
+                 Date().timeIntervalSince(t), converted.blocks.count, converted.exceptions.count, lists.count,
+                 converted.cosmetic.count, converted.skipped))
+    check("plenty of address rules", converted.blocks.count > 10_000 && converted.exceptions.count > 100)
+    check("each list within WebKit's limit", lists.allSatisfy { $0.count <= FilterLists.maxRules }, lists.map { "\($0.count)" }.joined(separator: ", "))
+    check("every block rule is in a list", lists.reduce(0) { $0 + $1.count } == converted.blocks.count + lists.count * converted.exceptions.count)
+    check("every list ends with all the exceptions", lists.allSatisfy { $0.suffix(converted.exceptions.count).allSatisfy { action($0) == "ignore-previous-rules" } })
     check("hiding rules within WebKit's limit", converted.cosmetic.count > 1_000 && converted.cosmetic.count <= FilterLists.maxRules)
 
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fltest-\(UUID().uuidString)")
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let store = WKContentRuleListStore(url: dir)!
-    for (name, rules) in [("address", converted.network), ("hiding", converted.cosmetic)] {
-        guard let json = FilterLists.json(rules) else { check("\(name) rules as JSON", false); continue }
+    let named = lists.enumerated().map { ("address list \($0.offset + 1)", $0.element) } + [("hiding", converted.cosmetic)]
+    for (name, rules) in named {
+        guard let json = FilterLists.json(rules) else { check("\(name) as JSON", false); continue }
         var done = false
         var result: WKContentRuleList?
         var failure: Error?
         t = Date()
-        store.compileContentRuleList(forIdentifier: "test-\(name)", encodedContentRuleList: json) { list, error in
+        store.compileContentRuleList(forIdentifier: "test-\(name.replacingOccurrences(of: " ", with: "-"))", encodedContentRuleList: json) { list, error in
             result = list; failure = error; done = true
         }
         spin(until: { done }, timeout: 600)
-        check("WebKit compiles the \(name) rules", result != nil,
+        check("WebKit compiles the \(name) (\(rules.count) rules)", result != nil,
               failure.map { "\($0)" } ?? String(format: "%.1fs, %d KB of JSON", Date().timeIntervalSince(t), json.utf8.count / 1024))
     }
 }
