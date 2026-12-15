@@ -206,34 +206,5 @@ func browse(with lists: [WKContentRuleList], hiding: [[String: Any]]) {
     check("sites' hiding rules hide", tried > 0 && hidden == tried, "\(hidden) of \(tried)")
 }
 
-// Site × class name × whether the element is in the page as loaded or added after.
-func matrixDiagnostics() {
-    for doctype in ["", "<!DOCTYPE html>"] {
-        for sel in [".Ads", "[class~=\"Ads\" i]", "#Ads", "[id=\"Ads\" i]", "div.Ads", ".ads"] {
-            let rule: [String: Any] = ["trigger": ["url-filter": ".*", "if-domain": ["*example.com"]], "action": ["type": "css-display-none", "selector": sel]]
-            var done = false
-            var list: WKContentRuleList?
-            WKContentRuleListStore.default()!.compileContentRuleList(forIdentifier: "diag3", encodedContentRuleList: FilterLists.json([rule])!) { l, _ in list = l; done = true }
-            spin(until: { done }, timeout: 60)
-            guard let list else { print("DIAG3 \(sel) didn't compile"); continue }
-            let config = WKWebViewConfiguration()
-            config.userContentController.add(list)
-            let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
-            let loader = Loader()
-            web.navigationDelegate = loader
-            web.loadHTMLString("\(doctype)<html><body><div id=\"Ads\" class=\"Ads\">ad</div></body></html>", baseURL: URL(string: "https://example.com/")!)
-            spin(until: { loader.finished }, timeout: 60)
-            var out: Any?
-            var fin = false
-            web.callAsyncJavaScript("await new Promise(r => setTimeout(r, 300)); return document.compatMode + ' ' + getComputedStyle(document.getElementById('Ads')).display", arguments: [:], in: nil, in: .page) { r in
-                switch r { case .success(let v): out = v; case .failure(let e): out = "\(e)" }
-                fin = true
-            }
-            spin(until: { fin }, timeout: 30)
-            print("DIAG3 \(sel): \(out ?? "no answer")")
-        }
-    }
-}
-
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)
