@@ -25,7 +25,13 @@ jobs:
       - name: Build for the simulator
         run: |
           cd ios
+          # Fold.swift uses the iOS 27.1 SDK; with an older Xcode, build without those few calls.
+          EXTRA=""
+          if ! xcodebuild -showsdks | grep -qE 'iphonesimulator(2[7-9]|[3-9][0-9])'; then
+            EXTRA="SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG NO_IOS27_SDK"
+            echo "Older SDK: building without the iOS 27.1 fold calls"
+          fi
           xcodebuild -project Eclipse.xcodeproj -scheme Eclipse -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO build | tail -n 60
+            CODE_SIGNING_ALLOWED=NO ${EXTRA:+"$EXTRA"} build | tail -n 60
           exit ${PIPESTATUS[0]}

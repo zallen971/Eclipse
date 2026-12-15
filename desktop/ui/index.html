@@ -22,6 +22,7 @@
       <div class="libhead">
         <div id="libtabs" role="tablist" aria-label="Library">
           <button role="tab" id="lt-bookmarks" data-tab="bookmarks" aria-controls="lib-bookmarks">Bookmarks</button>
+          <button role="tab" id="lt-history" data-tab="history" aria-controls="lib-history">History</button>
           <button role="tab" id="lt-downloads" data-tab="downloads" aria-controls="lib-downloads">Downloads</button>
           <button role="tab" id="lt-extensions" data-tab="extensions" aria-controls="lib-extensions">Extensions</button>
         </div>
@@ -38,6 +39,17 @@
         <div class="libfoot">
           <span></span>
           <button id="bmimport" class="textbtn strong">Import bookmarks…</button>
+        </div>
+      </section>
+      <section id="lib-history" role="tabpanel" aria-labelledby="lt-history">
+        <label class="libsearch">
+          <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3 3"/></svg>
+          <input id="histsearch" type="text" spellcheck="false" autocomplete="off" placeholder="Search history" aria-label="Search history">
+        </label>
+        <div id="histlist" class="liblist"></div>
+        <div class="libfoot">
+          <span id="histcount" class="hint"></span>
+          <button id="histclear" class="textbtn strong">Clear browsing data…</button>
         </div>
       </section>
       <section id="lib-downloads" role="tabpanel" aria-labelledby="lt-downloads">

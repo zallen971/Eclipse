@@ -125,7 +125,7 @@ function readDevices(folder, key, ownId) {
 //                      folder is the path of folder names it's in, e.g. ["Work", "Projects"] (none: top level)
 //   bookmarkDeletions  [{ url, deleted }]                   so a removal reaches every device
 //   history            [{ url, title, visits, last }]       most recent first
-//   historyClears      [{ from, to }]                       so clearing history reaches every device
+//   historyClears      [{ from, to, url?, at? }]            so clearing history (or one page) reaches every device
 //   settings           { name: { value, modified } }
 //   extensions         [{ id, name, enabled, modified }]    Chrome Web Store extensions (desktop only)
 //   extensionRemovals  [{ id, removed }]
@@ -170,16 +170,21 @@ function mergeBookmarks(lists, deletionLists) {
   return { bookmarks, bookmarkDeletions };
 }
 
+// A clear with a url removes only that page (History › Remove): from and to are both its last
+// visit, so an older version, which doesn't know url, clears just that moment. `at` is when it was
+// removed, which is what decides how long it's kept.
 function mergeClears(lists) {
   const cutoff = Date.now() - TOMBSTONE_DAYS * 864e5;
   const seen = new Set();
   return lists.flat()
-    .filter((c) => c && num(c.to) >= cutoff && num(c.to) >= num(c.from))
-    .map((c) => ({ from: num(c.from), to: num(c.to) }))
-    .filter((c) => { const k = `${c.from}-${c.to}`; if (seen.has(k)) return false; seen.add(k); return true; })
+    .filter((c) => c && num(c.at ?? c.to) >= cutoff && num(c.to) >= num(c.from))
+    .map((c) => (typeof c.url === 'string' && c.url
+      ? { from: num(c.from), to: num(c.to), url: c.url, at: num(c.at ?? c.to) }
+      : { from: num(c.from), to: num(c.to) }))
+    .filter((c) => { const k = `${c.from}-${c.to}-${c.url || ''}`; if (seen.has(k)) return false; seen.add(k); return true; })
     .sort((a, b) => a.to - b.to);
 }
-const isCleared = (last, clears) => clears.some((c) => last >= c.from && last <= c.to);
+const isCleared = (h, clears) => clears.some((c) => h.last >= c.from && h.last <= c.to && (!c.url || c.url === h.url));
 
 function mergeHistory(lists, clears, limit) {
   const best = new Map();
@@ -191,7 +196,7 @@ function mergeHistory(lists, clears, limit) {
     if (num(h.last) > cur.last) { cur.last = num(h.last); if (h.title) cur.title = h.title; }
     cur.visits = Math.max(cur.visits, num(h.visits));
   }
-  return [...best.values()].filter((h) => !isCleared(h.last, clears)).sort((a, b) => b.last - a.last).slice(0, limit);
+  return [...best.values()].filter((h) => !isCleared(h, clears)).sort((a, b) => b.last - a.last).slice(0, limit);
 }
 
 function mergeSettings(maps) {
@@ -299,5 +304,5 @@ function snapshotFor(device, data, kinds) {
 
 module.exports = {
   FOLDER_NAME, useFolderName, folderName: () => folderName, syncDir, readKeyFile, createSync, joinSync, writeDevice, readDevices, readOwn,
-  merge, mergeExtensions, mergePasswords, passwordKey, snapshotFor, isCleared, mergeClears, seal, open, deriveKey, cleanFolder,
+  merge, mergeExtensions, mergePasswords, passwordKey, snapshotFor, isCleared, mergeClears, mergeHistory, seal, open, deriveKey, cleanFolder,
 };

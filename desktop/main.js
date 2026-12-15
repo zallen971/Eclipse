@@ -314,6 +314,8 @@ function createWindow() {
   uiView.webContents.loadFile(path.join(__dirname, 'ui', 'index.html'), {
     query: { platform: process.platform },
   });
+  // When the toolbar last lost the focus (see the background-tab focus fix in newTab).
+  uiView.webContents.on('blur', () => { uiBlurAt = Date.now(); });
   uiView.webContents.once('did-finish-load', () => {
     // This profile's icon, and (a little later, once) every profile's launcher.
     applyProfileIcon();
@@ -606,6 +608,7 @@ function loadHistory() {
   try { history = JSON.parse(fs.readFileSync(historyFile(), 'utf8')); } catch { history = []; }
 }
 function saveHistorySoon() {
+  pushHistoryList();
   if (PRIVATE) return; // a private window remembers pages only while it's open
   clearTimeout(historySaveTimer);
   historySaveTimer = setTimeout(() => {
@@ -613,6 +616,37 @@ function saveHistorySoon() {
     fs.writeFile(historyFile(), JSON.stringify(history), () => {});
   }, 1000);
 }
+// ---- The History tab in the library ----
+// While it's open, the UI is sent the pages matching its search (newest first) as they change.
+let historyQuery = null; // what the History tab is searching for; null while it's closed
+let historyPushTimer = null;
+const HISTORY_PAGE = 300;
+function historyMatches(q) {
+  const terms = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+  const list = terms.length
+    ? history.filter((h) => { const hay = `${h.title || ''} ${h.url}`.toLowerCase(); return terms.every((t) => hay.includes(t)); })
+    : history;
+  return { items: list.slice(0, HISTORY_PAGE).map(({ url, title, favicon, last }) => ({ url, title, favicon, last })), total: list.length, q: String(q || '') };
+}
+function pushHistoryList(now = false) {
+  if (historyQuery === null || !uiView) return;
+  const send = () => { historyPushTimer = null; if (historyQuery !== null) uiView?.webContents.send('history-list', historyMatches(historyQuery)); };
+  if (now) { clearTimeout(historyPushTimer); send(); } else if (!historyPushTimer) historyPushTimer = setTimeout(send, 400);
+}
+// History › Remove: that page, here and (with sync) on your other devices.
+function removeFromHistory(url) {
+  const i = history.findIndex((h) => h.url === url);
+  if (i === -1) return;
+  const [h] = history.splice(i, 1);
+  saveHistorySoon();
+  if (!PRIVATE && h.last) {
+    syncState.historyClears.push({ from: h.last, to: h.last, url: h.url, at: Date.now() });
+    saveSyncState();
+    syncSoon();
+  }
+  pushHistoryList(true);
+}
+
 function recordVisit(url, title) {
   if (!/^https?:/.test(url)) return;
   const i = history.findIndex((h) => h.url === url);
@@ -1363,6 +1397,7 @@ function stopCursorWatch() { clearInterval(cursorTimer); }
 function getTab(id = activeId) { return tabs.find((t) => t.id === id); }
 
 let addingTab = false;
+let uiBlurAt = 0;
 function newTab(url = homeUrl(), { activate = true, restore = null } = {}) {
   const view = new WebContentsView({
     // plugins: Chromium's own PDF viewer, so PDFs open in the tab instead of downloading.
@@ -1451,7 +1486,8 @@ function newTab(url = homeUrl(), { activate = true, restore = null } = {}) {
     if (tab.id === activeId || !tabs.includes(tab)) return;
     setImmediate(() => {
       if (tab.id === activeId || !win || win.isDestroyed()) return;
-      if (dock.editing) uiView?.webContents.focus();
+      // Back to the toolbar if that's what it took the focus from (typing an address, a panel).
+      if (dock.editing || Date.now() - uiBlurAt < 150) uiView?.webContents.focus();
       else getTab()?.view.webContents.focus();
     });
   });
@@ -1974,6 +2010,10 @@ ipcMain.on('ui', (event, action, arg) => {
     case 'pageMenu': openPageMenu(); break;
     case 'pageMenuClosed': pageMenuOpen = false; break;
     case 'siteAnswer': answerAsk(arg?.id, String(arg?.answer)); break;
+    case 'historyList': historyQuery = String(arg?.q ?? ''); pushHistoryList(true); break;
+    case 'historyClosed': historyQuery = null; break;
+    case 'historyRemove': removeFromHistory(String(arg)); break;
+    case 'historyClear': openSettings('privacy'); break;
     case 'pageMenuAction': pageMenuAction(String(arg)); break;
     case 'winMaximize': if (win) { if (win.isMaximized()) win.unmaximize(); else win.maximize(); } break;
   }
@@ -2511,7 +2551,11 @@ function buildMenu() {
     },
     {
       label: 'History',
-      submenu: [{ id: 'clear-data', label: 'Clear Browsing Data…', accelerator: IS_MAC ? 'Cmd+Shift+Backspace' : 'Ctrl+Shift+Delete', click: () => openSettings('privacy') }],
+      submenu: [
+        { id: 'show-history', label: 'Show History', accelerator: IS_MAC ? 'Cmd+Y' : 'Ctrl+H', click: () => openLibrary('history') },
+        { type: 'separator' },
+        { id: 'clear-data', label: 'Clear Browsing Data…', accelerator: IS_MAC ? 'Cmd+Shift+Backspace' : 'Ctrl+Shift+Delete', click: () => openSettings('privacy') },
+      ],
     },
     ...(PRIVATE ? [] : [{ label: 'Profiles', submenu: profileMenuItems() }]),
     ...(IS_MAC ? [{ role: 'windowMenu' }] : []),

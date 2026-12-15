@@ -287,7 +287,7 @@ body[data-mode="center"] #panel.show { translate: 0 0; }
 .libhead #libtabs { flex: 1; }
 #libsettings { width: 34px; height: 34px; }
 #libtabs {
-  display: grid; grid-template-columns: repeat(3, 1fr); padding: 3px; gap: 2px; flex: none;
+  display: grid; grid-template-columns: repeat(4, 1fr); padding: 3px; gap: 2px; flex: none;
   background: var(--hover); border-radius: 12px;
 }
 #libtabs button {
@@ -326,6 +326,12 @@ body[data-mode="center"] #panel.show { translate: 0 0; }
 .bmrow .icon, .extrow .more { width: 26px; height: 26px; opacity: 0; transition: opacity .12s; }
 .bmrow:hover .icon, .bmrow:focus-within .icon, .extrow:hover .more, .extrow .more:focus-visible { opacity: 1; }
 .bmrow .icon svg, .extrow .more svg { width: 13px; height: 13px; }
+
+/* History */
+.hday { font-size: 12px; font-weight: 600; color: var(--muted); padding: 10px 12px 4px; }
+.hday:first-child { padding-top: 2px; }
+.bmrow .when { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+#histcount { font-size: 12px; color: var(--muted); }
 
 /* Bookmark folders */
 .fic { width: 16px; height: 16px; fill: none; stroke: var(--muted); stroke-width: 1.3; stroke-linejoin: round; flex: none; }

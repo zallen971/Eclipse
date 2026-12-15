@@ -32,7 +32,14 @@ struct SyncBookmark: Codable, Equatable {
 }
 struct SyncDeletion: Codable, Equatable { var url: String; var deleted: Double }
 struct SyncHistory: Codable, Equatable { var url: String; var title: String; var visits: Int; var last: Double }
-struct SyncClear: Codable, Hashable { var from: Double; var to: Double }
+/// A clear with a url removes only that page (History › Remove): from and to are both its last visit,
+/// so an older version, which doesn't know url, clears just that moment. `at`: when it was removed.
+struct SyncClear: Codable, Hashable {
+    var from: Double
+    var to: Double
+    var url: String? = nil
+    var at: Double? = nil
+}
 struct SyncDevice: Codable, Equatable { var id: String; var name: String; var platform: String }
 struct SyncKinds: Codable, Equatable { var bookmarks = true; var history = true; var settings = true }
 
@@ -151,13 +158,13 @@ enum SyncMerge {
         let cutoff = now - SyncFormat.tombstoneDays * 86_400_000
         var seen = Set<SyncClear>()
         return lists.joined()
-            .filter { $0.to >= cutoff && $0.to >= $0.from }
+            .filter { ($0.at ?? $0.to) >= cutoff && $0.to >= $0.from }
             .filter { seen.insert($0).inserted }
             .sorted { $0.to < $1.to }
     }
 
-    static func isCleared(_ last: Double, _ clears: [SyncClear]) -> Bool {
-        clears.contains { last >= $0.from && last <= $0.to }
+    static func isCleared(_ h: SyncHistory, _ clears: [SyncClear]) -> Bool {
+        clears.contains { h.last >= $0.from && h.last <= $0.to && ($0.url == nil || $0.url == h.url) }
     }
 
     static func history(_ lists: [[SyncHistory]], clears: [SyncClear], limit: Int) -> [SyncHistory] {
@@ -172,7 +179,7 @@ enum SyncMerge {
             cur.visits = max(cur.visits, h.visits)
             best[h.url] = cur
         }
-        return Array(best.values.filter { !isCleared($0.last, clears) }.sorted { $0.last > $1.last }.prefix(limit))
+        return Array(best.values.filter { !isCleared($0, clears) }.sorted { $0.last > $1.last }.prefix(limit))
     }
 
     static func settings(_ maps: [[String: SyncedSetting]]) -> [String: SyncedSetting] {
@@ -466,6 +473,13 @@ final class SyncEngine: ObservableObject {
 
     func historyCleared(from: Date, to: Date) {
         stored.historyClears.append(SyncClear(from: from.ms, to: to.ms))
+        save()
+        syncSoon()
+    }
+
+    /// One page removed from History: removed on your other devices too.
+    func historyEntryRemoved(url: String, last: Date) {
+        stored.historyClears.append(SyncClear(from: last.ms, to: last.ms, url: url, at: Date().ms))
         save()
         syncSoon()
     }

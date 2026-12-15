@@ -29,11 +29,14 @@ struct ScreenInfo: Equatable {
     @MainActor init(_ geo: GeometryProxy) {
         frame = geo.frame(in: .global)
         let (x, y) = (frame.minX, frame.minY)
+        // (NO_IOS27_SDK: set only by the CI compile check, whose Xcode is older than these calls.)
+        #if !NO_IOS27_SDK
         if #available(iOS 27.1, *) {
             folds = geo.reservedRegions(kind: .division, options: .includeInactive)
                 .map { Fold(frame: $0.frame.offsetBy(dx: x, dy: y), active: $0.isActive) }
             covers = geo.reservedRegions(kind: .occlusion).map { $0.frame.offsetBy(dx: x, dy: y) }
         }
+        #endif
         let scene = UIApplication.shared.connectedScenes.first { $0 is UIWindowScene } as? UIWindowScene
         statusBar = scene?.statusBarManager?.statusBarFrame ?? .zero
     }
@@ -146,12 +149,14 @@ struct DockPlacement: Equatable {
 
     /// The display's reserved regions within this view, in its own coordinates (leading-based).
     private static func regions(_ geo: GeometryProxy) -> (folds: [(frame: CGRect, active: Bool)], covers: [CGRect]) {
+        #if !NO_IOS27_SDK
         if #available(iOS 27.1, *) {
             let folds = geo.reservedRegions(kind: .division, options: .includeInactive)
                 .map { (frame: $0.frame, active: $0.isActive) }
             let covers = geo.reservedRegions(kind: .occlusion).map { $0.frame }
             return (folds, covers)
         }
+        #endif
         return ([], [])
     }
 }

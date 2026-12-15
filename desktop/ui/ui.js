@@ -153,6 +153,7 @@ function openPanel(kind) {
 function closePanel(kind, { now = false } = {}) {
   if (!panel || (kind && panel !== kind)) return;
   if (panel === 'pagemenu') send('pageMenuClosed');
+  if (panel === 'library') stopHistory();
   panel = null;
   address.setAttribute('aria-expanded', 'false');
   syncMoreButton();
@@ -550,7 +551,7 @@ function renderDownloads() {
 // ---- The library: bookmarks, downloads and extensions ----
 let libTab = 'bookmarks';
 let libHold = false; // a native menu or dialog is open on top; don't close on blur
-const libTabs = ['bookmarks', 'downloads', 'extensions'];
+const libTabs = ['bookmarks', 'history', 'downloads', 'extensions'];
 
 function syncMoreButton() {
   $('more').classList.toggle('open', panel === 'library');
@@ -566,6 +567,7 @@ function openLibrary(tab) {
   if (tab) libTab = tab;
   openPanel('library');
   if (libTab === 'bookmarks' && tab) $('bmsearch').focus();
+  if (libTab === 'history' && tab) $('histsearch').focus();
 }
 on('library-open', (tab) => openLibrary(tab || libTab));
 
@@ -577,6 +579,7 @@ function renderLibrary() {
     $(`lib-${t}`).classList.toggle('on', t === libTab);
   }
   if (libTab === 'bookmarks') renderBookmarks();
+  if (libTab === 'history') askHistory(); else stopHistory();
   if (libTab === 'downloads') renderDownloads();
   if (libTab === 'extensions') renderExtensions();
 }
@@ -586,15 +589,19 @@ for (const t of libTabs) {
   b.onkeydown = (e) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
-    libTab = libTabs[(libTabs.indexOf(libTab) + (e.key === 'ArrowRight' ? 1 : 2)) % 3];
+    libTab = libTabs[(libTabs.indexOf(libTab) + (e.key === 'ArrowRight' ? 1 : libTabs.length - 1)) % libTabs.length];
     renderLibrary();
     $(`lt-${libTab}`).focus();
   };
 }
 // Like a popover: close when you click back into the page, or press Esc.
+// (A moment's wait: a tab opening behind can take the focus briefly, and main.js gives it back.)
 window.addEventListener('blur', () => {
-  if (panel === 'library' && !libHold) closePanel('library');
-  if (panel === 'pagemenu') closePanel('pagemenu');
+  setTimeout(() => {
+    if (document.hasFocus()) return;
+    if (panel === 'library' && !libHold) closePanel('library');
+    if (panel === 'pagemenu') closePanel('pagemenu');
+  }, 120);
 });
 window.addEventListener('focus', () => { libHold = false; });
 document.addEventListener('keydown', (e) => {
@@ -775,6 +782,96 @@ function folderRow(path, count) {
   };
   return row;
 }
+// ---- History (main.js sends the pages that match the search, newest first) ----
+let historyData = { items: [], total: 0, q: '' };
+let historyAsked = false;
+const histSearch = $('histsearch');
+function askHistory() { historyAsked = true; send('historyList', { q: histSearch.value.trim() }); renderHistory(); }
+function stopHistory() { if (historyAsked) { historyAsked = false; send('historyClosed'); } }
+let histTimer = null;
+histSearch.oninput = () => { clearTimeout(histTimer); histTimer = setTimeout(askHistory, 120); };
+histSearch.onkeydown = (e) => {
+  if (e.key === 'ArrowDown') { e.preventDefault(); $('histlist').querySelector('.bmrow')?.focus(); }
+  if (e.key === 'Enter') { const first = historyData.items[0]; if (first) openHistory(first, e.ctrlKey || e.metaKey); }
+};
+$('histclear').onclick = () => { closePanel('library', { now: true }); send('historyClear'); };
+on('history-list', (data) => { historyData = data; if (panel === 'library' && libTab === 'history') renderHistory(); });
+function openHistory(h, newTab) {
+  if (!newTab) closePanel('library', { now: true });
+  send('openUrl', { url: h.url, newTab });
+}
+function dayLabel(t) {
+  const d = new Date(t), today = new Date();
+  const start = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((start(today) - start(d)) / 864e5);
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  return d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) });
+}
+function renderHistory() {
+  const box = $('histlist');
+  // Keep the keyboard on the same page when the list is refreshed.
+  const focused = document.activeElement?.closest?.('#histlist .bmrow')?.dataset.url;
+  const { items, total, q } = historyData;
+  const typed = histSearch.value.trim();
+  $('histcount').textContent = total > items.length ? `Showing the latest ${items.length} of ${total}` : '';
+  if (!items.length) {
+    box.replaceChildren(typed
+      ? emptyState('No matches', `No pages you’ve visited match “${typed}”.`)
+      : emptyState('No history yet', lastState?.private
+        ? 'Pages you visit in this private window are listed here until you close it.'
+        : 'Pages you visit are listed here, newest first.'));
+    return;
+  }
+  const rows = [];
+  let day = '';
+  for (const h of items) {
+    const label = dayLabel(h.last);
+    if (label !== day) { day = label; rows.push(el('div', 'hday', label)); }
+    const row = el('div', 'bmrow');
+    row.tabIndex = 0;
+    row.role = 'link';
+    const ic = el('span', 'ic');
+    ic.append(siteIcon(h.favicon, siteName(h.url)));
+    const title = el('span', 't');
+    title.append(highlight(h.title || siteName(h.url), q));
+    const url = el('span', 'u');
+    url.append(highlight(bareUrl(h.url), q));
+    const when = el('span', 'when', new Date(h.last).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }));
+    const x = el('button', 'icon');
+    x.title = 'Remove from history';
+    x.setAttribute('aria-label', `Remove ${h.title || bareUrl(h.url)} from history`);
+    x.append(svg(ICON_X));
+    const remove = () => {
+      const i = historyData.items.findIndex((x) => x.url === h.url);
+      const next = historyData.items[i + 1] || historyData.items[i - 1];
+      send('historyRemove', h.url);
+      historyData = { ...historyData, items: historyData.items.filter((x) => x.url !== h.url), total: Math.max(0, historyData.total - 1) };
+      if (next && row.contains(document.activeElement)) {
+        renderHistory();
+        [...$('histlist').querySelectorAll('.bmrow')].find((r) => r.dataset.url === next.url)?.focus();
+      } else renderHistory();
+    };
+    x.onclick = (e) => { e.stopPropagation(); remove(); };
+    row.dataset.url = h.url;
+    row.append(ic, title, url, when, x);
+    row.onclick = (e) => openHistory(h, e.ctrlKey || e.metaKey);
+    row.onauxclick = (e) => { if (e.button === 1) openHistory(h, true); };
+    row.onkeydown = (e) => {
+      if (e.key === 'Enter') openHistory(h, e.ctrlKey || e.metaKey);
+      else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); remove(); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); let n = row.nextElementSibling; while (n && !n.classList.contains('bmrow')) n = n.nextElementSibling; n?.focus(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); let p = row.previousElementSibling; while (p && !p.classList.contains('bmrow')) p = p.previousElementSibling; (p || histSearch).focus(); }
+    };
+    rows.push(row);
+  }
+  box.replaceChildren(...rows);
+  if (focused) {
+    const all = [...box.querySelectorAll('.bmrow')];
+    all.find((r) => r.dataset.url === focused)?.focus({ preventScroll: true });
+  }
+}
+
 function listKeys(e, row) {
   if (e.key === 'ArrowDown') { e.preventDefault(); row.nextElementSibling?.focus(); }
   if (e.key === 'ArrowUp') {
