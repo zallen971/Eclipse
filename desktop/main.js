@@ -865,8 +865,15 @@ function printPage(wc = getTab()?.view.webContents) {
 }
 // US-style countries print on Letter paper; everyone else on A4.
 const LETTER_COUNTRIES = new Set(['US', 'CA', 'MX', 'PH', 'CL', 'CO', 'VE', 'GT', 'CR', 'PR']);
+// A tab showing a PDF in Chromium's own viewer.
+const PDF_VIEWER = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/';
+function showsPdf(wc) {
+  try { return wc.mainFrame.framesInSubtree.some((f) => f.url.startsWith(PDF_VIEWER)); } catch { return false; }
+}
 async function savePageAsPdf(wc = getTab()?.view.webContents) {
   if (!wc) return;
+  // Already a PDF: save the file itself, not a reprint of the viewer.
+  if (showsPdf(wc)) { wc.downloadURL(wc.getURL()); return; }
   const name = (wc.getTitle() || 'Page').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').trim().slice(0, 120) || 'Page';
   const r = await dialog.showSaveDialog(win, {
     title: 'Save as PDF', defaultPath: uniqueDownloadPath(`${name}.pdf`), filters: [{ name: 'PDF', extensions: ['pdf'] }],
@@ -1356,7 +1363,8 @@ function getTab(id = activeId) { return tabs.find((t) => t.id === id); }
 
 function newTab(url = homeUrl(), { activate = true } = {}) {
   const view = new WebContentsView({
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+    // plugins: Chromium's own PDF viewer, so PDFs open in the tab instead of downloading.
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, plugins: true },
   });
   view.setBackgroundColor(windowBackground());
   const wc = view.webContents;
