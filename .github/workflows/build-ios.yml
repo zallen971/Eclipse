@@ -34,11 +34,10 @@ jobs:
           fi
           xcodebuild -project Eclipse.xcodeproj -scheme Eclipse -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO ${EXTRA:+"$EXTRA"} build > "$RUNNER_TEMP/build.log" 2>&1
-          status=$?
+            CODE_SIGNING_ALLOWED=NO ${EXTRA:+"$EXTRA"} build > "$RUNNER_TEMP/build.log" 2>&1 && status=0 || status=$?
           tail -n 40 "$RUNNER_TEMP/build.log"
           echo "---- errors and warnings in the app's own code ----"
-          grep -E "(error|warning): " "$RUNNER_TEMP/build.log" | grep "/ios/Eclipse/" | sort -u | head -80
+          grep -E "(error|warning): " "$RUNNER_TEMP/build.log" | grep "/ios/Eclipse/" | sort -u | head -80 || true
           exit $status
       - name: Test ad-blocking list conversion (with the real lists, compiled by WebKit)
         run: |
