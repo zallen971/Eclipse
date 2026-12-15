@@ -208,30 +208,29 @@ func browse(with lists: [WKContentRuleList], hiding: [[String: Any]]) {
 
 // Site × class name × whether the element is in the page as loaded or added after.
 func matrixDiagnostics() {
-    for site in ["example.com", "gulfnews.com"] {
-        for cls in ["ifdomain", "-U-T1", "Ads", "adv"] {
-            let rule: [String: Any] = ["trigger": ["url-filter": ".*", "if-domain": ["*" + site]], "action": ["type": "css-display-none", "selector": "." + cls]]
+    for doctype in ["", "<!DOCTYPE html>"] {
+        for sel in [".Ads", "[class~=\"Ads\" i]", "#Ads", "[id=\"Ads\" i]", "div.Ads", ".ads"] {
+            let rule: [String: Any] = ["trigger": ["url-filter": ".*", "if-domain": ["*example.com"]], "action": ["type": "css-display-none", "selector": sel]]
             var done = false
             var list: WKContentRuleList?
             WKContentRuleListStore.default()!.compileContentRuleList(forIdentifier: "diag3", encodedContentRuleList: FilterLists.json([rule])!) { l, _ in list = l; done = true }
             spin(until: { done }, timeout: 60)
-            guard let list else { print("DIAG3 didn't compile"); continue }
+            guard let list else { print("DIAG3 \(sel) didn't compile"); continue }
             let config = WKWebViewConfiguration()
             config.userContentController.add(list)
             let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
             let loader = Loader()
             web.navigationDelegate = loader
-            web.loadHTMLString("<div id=\"initial\" class=\"\(cls)\">ad</div>", baseURL: URL(string: "https://\(site)/")!)
+            web.loadHTMLString("\(doctype)<html><body><div id=\"Ads\" class=\"Ads\">ad</div></body></html>", baseURL: URL(string: "https://example.com/")!)
             spin(until: { loader.finished }, timeout: 60)
             var out: Any?
             var fin = false
-            let code = "const d = document.createElement('div'); d.id = 'added'; d.className = cls; document.body.appendChild(d); await new Promise(r => setTimeout(r, 300)); return 'initial=' + getComputedStyle(document.getElementById('initial')).display + ' added=' + getComputedStyle(document.getElementById('added')).display + ' sheets=' + document.styleSheets.length;"
-            web.callAsyncJavaScript(code, arguments: ["cls": cls], in: nil, in: .page) { r in
+            web.callAsyncJavaScript("await new Promise(r => setTimeout(r, 300)); return document.compatMode + ' ' + getComputedStyle(document.getElementById('Ads')).display", arguments: [:], in: nil, in: .page) { r in
                 switch r { case .success(let v): out = v; case .failure(let e): out = "\(e)" }
                 fin = true
             }
             spin(until: { fin }, timeout: 30)
-            print("DIAG3 \(site) .\(cls): \(out ?? "no answer")")
+            print("DIAG3 \(sel): \(out ?? "no answer")")
         }
     }
 }
