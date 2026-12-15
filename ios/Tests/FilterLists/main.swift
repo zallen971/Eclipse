@@ -203,6 +203,34 @@ func browse(with lists: [WKContentRuleList], hiding: [[String: Any]]) {
     }
     check("sites' hiding rules hide", tried > 0 && hidden == tried, "\(hidden) of \(tried)")
     hidingDiagnostics()
+    siteDiagnostics(hiding: hiding, site: "gulfnews.com", cls: "-U-T1")
+}
+
+// For one site: its rule alone, all of that site's rules, and the whole hiding list without the address lists.
+func siteDiagnostics(hiding: [[String: Any]], site: String, cls: String) {
+    let mine = hiding.filter { ((trig($0)["if-domain"] as? [String]) ?? []).contains("*" + site) }
+    print("DIAG \(site) has \(mine.count) hiding rules:")
+    for r in mine { print("DIAG   \(((r["action"] as? [String: Any])?["selector"] as? String) ?? "")") }
+    let one = mine.filter { ((($0["action"] as? [String: Any])?["selector"] as? String) ?? "") == "." + cls }
+    for (label, rules) in [("its rule alone", one), ("all its rules", mine), ("whole hiding list", hiding)] {
+        var done = false
+        var list: WKContentRuleList?
+        WKContentRuleListStore.default()!.compileContentRuleList(forIdentifier: "diag2", encodedContentRuleList: FilterLists.json(rules)!) { l, _ in list = l; done = true }
+        spin(until: { done }, timeout: 120)
+        guard let list else { print("DIAG \(label): didn't compile"); continue }
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(list)
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
+        let loader = Loader()
+        web.navigationDelegate = loader
+        web.loadHTMLString("<div class=\"\(cls)\">ad</div>", baseURL: URL(string: "https://\(site)/")!)
+        spin(until: { loader.finished }, timeout: 60)
+        var out: Any?
+        var fin = false
+        web.callAsyncJavaScript("await new Promise(r => setTimeout(r, 300)); return getComputedStyle(document.querySelector('.\(cls)')).display", arguments: [:], in: nil, in: .page) { r in if case .success(let v) = r { out = v }; fin = true }
+        spin(until: { fin }, timeout: 30)
+        print("DIAG \(label) (\(rules.count)): \(out ?? "no answer")")
+    }
 }
 
 // Which kinds of hiding rule WebKit applies, on a page from loadHTMLString and on a real page.
