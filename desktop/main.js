@@ -279,6 +279,15 @@ let activeId = null;
 let isPageFullscreen = false;
 
 const windowBackground = () => (nativeTheme.shouldUseDarkColors ? '#16181d' : '#ffffff');
+// What shows under a page that paints no background of its own. Websites get white, as in other
+// browsers (many rely on it and set only dark text); Eclipse's own pages follow the system theme.
+const UI_DIR_URL = require('url').pathToFileURL(path.join(__dirname, 'ui')).href + '/';
+const isOwnPageUrl = (url) => String(url).startsWith(UI_DIR_URL) || String(url).startsWith('data:');
+const pageBackground = (url) => (isOwnPageUrl(url) ? windowBackground() : '#ffffff');
+function setPageBackground(tab, url) {
+  const color = pageBackground(url);
+  if (tab.background !== color) { tab.background = color; tab.view.setBackgroundColor(color); }
+}
 // With more than one profile, every window says which profile it is.
 const windowTitle = (page) => {
   const name = PRIVATE ? `${APP_NAME} (Private)` : profiles.length > 1 ? `${APP_NAME} (${currentProfile().name})` : APP_NAME;
@@ -342,7 +351,10 @@ function homeUrl() {
   return home === 'newtab' ? NEWTAB_URL : home;
 }
 
-nativeTheme.on('updated', () => win?.setBackgroundColor(windowBackground()));
+nativeTheme.on('updated', () => {
+  win?.setBackgroundColor(windowBackground());
+  for (const t of tabs) setPageBackground(t, t.view.webContents.getURL() || NEWTAB_URL);
+});
 
 // Pages fill the window, below the toolbar when it's at the top.
 // (A toolbar that hides lies over the page when it shows, so the page doesn't jump.)
@@ -1403,7 +1415,6 @@ function newTab(url = homeUrl(), { activate = true, restore = null } = {}) {
     // plugins: Chromium's own PDF viewer, so PDFs open in the tab instead of downloading.
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, plugins: true },
   });
-  view.setBackgroundColor(windowBackground());
   const wc = view.webContents;
   const wcId = wc.id;
   wc.once('destroyed', () => dropAsks(wcId));
@@ -1411,6 +1422,7 @@ function newTab(url = homeUrl(), { activate = true, restore = null } = {}) {
     id: wc.id, view, title: 'New Tab', favicon: null, loading: false, themeColor: null,
     failedUrl: null, pendingNewTab: url === NEWTAB_URL,
   };
+  setPageBackground(tab, url);
   tabs.push(tab);
   win.contentView.addChildView(view);
   raiseOverlays(); // keep the dock and the top bar on top
@@ -1434,6 +1446,7 @@ function newTab(url = homeUrl(), { activate = true, restore = null } = {}) {
   wc.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) blocker?.resetCount(wc); // count blocked requests per page
     if (details.isMainFrame && !details.isSameDocument) dropAsks(wc.id);
+    if (details.isMainFrame && !details.isSameDocument) setPageBackground(tab, details.url);
     // Going somewhere from a new tab: the page gets the focus, not the address field.
     if (details.isMainFrame && !details.isSameDocument && details.url !== NEWTAB_URL) endAddressHold(tab);
   });
