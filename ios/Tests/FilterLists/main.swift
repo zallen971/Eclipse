@@ -212,7 +212,10 @@ func siteDiagnostics(hiding: [[String: Any]], site: String, cls: String) {
     print("DIAG \(site) has \(mine.count) hiding rules:")
     for r in mine { print("DIAG   \(((r["action"] as? [String: Any])?["selector"] as? String) ?? "")") }
     let one = mine.filter { ((($0["action"] as? [String: Any])?["selector"] as? String) ?? "") == "." + cls }
-    for (label, rules) in [("its rule alone", one), ("all its rules", mine), ("whole hiding list", hiding)] {
+    let anchor: [String: Any] = ["trigger": ["url-filter": ".*"], "action": ["type": "css-display-none", "selector": "eclipse-unused-element"]]
+    let handmade: [String: Any] = ["trigger": ["url-filter": ".*", "if-domain": ["*" + site]], "action": ["type": "css-display-none", "selector": "." + cls]]
+    for (label, rules) in [("its rule alone", one), ("handmade rule alone", [handmade]), ("anchor + its rule", [anchor] + one),
+                           ("its rule + anchor", one + [anchor]), ("anchor + whole hiding list", [anchor] + hiding)] {
         var done = false
         var list: WKContentRuleList?
         WKContentRuleListStore.default()!.compileContentRuleList(forIdentifier: "diag2", encodedContentRuleList: FilterLists.json(rules)!) { l, _ in list = l; done = true }
