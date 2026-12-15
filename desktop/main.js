@@ -1368,6 +1368,8 @@ function newTab(url = homeUrl(), { activate = true } = {}) {
   });
   view.setBackgroundColor(windowBackground());
   const wc = view.webContents;
+  const wcId = wc.id;
+  wc.once('destroyed', () => dropAsks(wcId));
   const tab = {
     id: wc.id, view, title: 'New Tab', favicon: null, loading: false, themeColor: null,
     failedUrl: null, pendingNewTab: url === NEWTAB_URL,
@@ -1394,6 +1396,7 @@ function newTab(url = homeUrl(), { activate = true } = {}) {
   wc.on('did-stop-loading', () => { tab.loading = false; pushState(); captureThumbSoon(tab); });
   wc.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) blocker?.resetCount(wc); // count blocked requests per page
+    if (details.isMainFrame && !details.isSameDocument) dropAsks(wc.id);
     // Going somewhere from a new tab: the page gets the focus, not the address field.
     if (details.isMainFrame && !details.isSameDocument && details.url !== NEWTAB_URL) endAddressHold(tab);
   });
@@ -1456,6 +1459,7 @@ function switchTab(id) {
   for (const t of tabs) t.view.setVisible(t.id === id);
   extensions?.selectTab(tab.view.webContents);
   pushState();
+  pushAsk();
   updateDock();
   if (isNewTabPage(tab)) {
     // As its page starts loading, Chromium gives the page focus (once, when its page process starts;
@@ -1908,6 +1912,7 @@ ipcMain.on('ui', (event, action, arg) => {
     case 'profileMenu': showProfileMenu(); break;
     case 'pageMenu': openPageMenu(); break;
     case 'pageMenuClosed': pageMenuOpen = false; break;
+    case 'siteAnswer': answerAsk(arg?.id, String(arg?.answer)); break;
     case 'pageMenuAction': pageMenuAction(String(arg)); break;
     case 'winMaximize': if (win) { if (win.isMaximized()) win.unmaximize(); else win.maximize(); } break;
   }
@@ -2462,6 +2467,7 @@ function settingsPageState() {
     adblock: getSetting('adblock'),
     adblockAllow: parseHosts(getSetting('adblockAllow')),
     adblockReady: !!blocker?.ready(),
+    sitePerms: sitePermsPageState(),
     private: PRIVATE,
     update: updateState(),
     passwords: passwordsPageState(),
@@ -2501,6 +2507,7 @@ ipcMain.handle('settings', async (event, action, arg) => {
     case 'passwordShow': return pwStore.find(String(arg?.origin), String(arg?.username ?? ''))?.password ?? null;
     case 'passwordCopy': { const p = pwStore.find(String(arg?.origin), String(arg?.username ?? '')); if (p) clipboard.writeText(p.password); return !!p; }
     case 'passwordDelete': return deletePassword(String(arg?.origin), String(arg?.username ?? ''));
+    case 'sitePerm': setSitePerm(String(arg?.origin), String(arg?.kind), arg?.value); return true;
     case 'passwordNeverRemove': pwStore.removeNever(String(arg)); pushSettingsPage(); return true;
     case 'openFolder': if (syncState.folder) shell.openPath(syncState.folder); return true;
     case 'importFind': return findImportSources();
@@ -2617,7 +2624,7 @@ async function clearBrowsingData({ range = 'hour', history: clearHist, cookies, 
     }
     pushDownloads(true);
   }
-  if (permissions) decisions.clear();
+  if (permissions) clearSitePerms();
   return { ok: true };
 }
 
@@ -2976,24 +2983,134 @@ async function syncNow() {
   }
 }
 
-// ---- Site permissions: ask the user instead of silently allowing ------------
+// ---- Site permissions: ask once, in the browser, and remember the answer ------------
+// Answers are kept per site in site-permissions.json (this profile, this computer; not synced):
+// { "https://www.google.com": { "geolocation": "allow" } }. A private window keeps them only while
+// it's open. Settings › Privacy lists them; Clear browsing data › Site permissions removes them.
 const ALWAYS_OK = new Set(['fullscreen', 'clipboard-sanitized-write', 'pointerLock']);
-const decisions = new Map(); // `${origin}|${permission}` -> true/false, for this session
+const PERMISSION_WORDS = {
+  geolocation: 'Location', camera: 'Camera', microphone: 'Microphone', notifications: 'Notifications',
+  'clipboard-read': 'Clipboard', midi: 'MIDI devices', midiSysex: 'MIDI devices', idleDetection: 'Idle detection',
+  'window-management': 'Window placement', 'display-capture': 'Screen sharing', 'keyboardLock': 'Keyboard',
+};
+const ASK_WORDS = {
+  geolocation: 'know your location', camera: 'use your camera', microphone: 'use your microphone',
+  notifications: 'show notifications', 'clipboard-read': 'see what you copy', midi: 'use your MIDI devices',
+  midiSysex: 'use your MIDI devices', idleDetection: 'know when you’re away', 'window-management': 'place windows on your screens',
+};
+const sitePermsFile = () => path.join(app.getPath('userData'), 'site-permissions.json');
+let sitePerms = {};
+function loadSitePerms() {
+  if (PRIVATE) return;
+  try {
+    const data = JSON.parse(fs.readFileSync(sitePermsFile(), 'utf8'));
+    if (data && typeof data === 'object' && !Array.isArray(data)) sitePerms = data;
+  } catch { sitePerms = {}; }
+}
+function saveSitePerms() {
+  if (PRIVATE) return;
+  fs.mkdirSync(path.dirname(sitePermsFile()), { recursive: true });
+  const tmp = `${sitePermsFile()}.tmp`;
+  fs.writeFile(tmp, JSON.stringify(sitePerms, null, 1), (err) => { if (!err) fs.rename(tmp, sitePermsFile(), () => {}); });
+}
+function setSitePerm(origin, kind, value) {
+  if (!/^https?:\/\/[^/]+$/.test(origin) || !/^[a-zA-Z-]{1,40}$/.test(kind)) return;
+  if (value === 'allow' || value === 'block') (sitePerms[origin] ||= {})[kind] = value;
+  else if (sitePerms[origin]) { delete sitePerms[origin][kind]; if (!Object.keys(sitePerms[origin]).length) delete sitePerms[origin]; }
+  saveSitePerms();
+  pushSettingsPage();
+}
+function clearSitePerms() { sitePerms = {}; saveSitePerms(); }
+function sitePermsPageState() {
+  return Object.keys(sitePerms).sort((a, b) => siteHost(a).localeCompare(siteHost(b))).map((origin) => ({
+    origin, host: siteHost(origin),
+    perms: Object.entries(sitePerms[origin]).map(([kind, value]) => ({ kind, name: PERMISSION_WORDS[kind] || kind, value })),
+  }));
+}
+function siteHost(origin) { try { return new URL(origin).host; } catch { return origin; } }
+// What a request is for: a camera-and-microphone request is two answers.
+function permKinds(permission, details = {}) {
+  if (permission !== 'media') return [permission];
+  const types = details.mediaTypes || (details.mediaType ? [details.mediaType] : []);
+  const kinds = types.map((t) => ({ video: 'camera', audio: 'microphone' }[t])).filter(Boolean);
+  return kinds.length ? kinds : ['camera', 'microphone'];
+}
+// 'allow' if every part was allowed, 'block' if any part was blocked, otherwise null (ask).
+function storedAnswer(origin, kinds) {
+  const saved = sitePerms[origin] || {};
+  if (kinds.some((k) => saved[k] === 'block')) return 'block';
+  return kinds.every((k) => saved[k] === 'allow') ? 'allow' : null;
+}
+let askSeq = 0;
+const asks = []; // waiting for an answer: { id, wcId, origin, kinds, callbacks }
+function currentAsk() {
+  const wc = getTab()?.view.webContents;
+  return wc ? asks.find((a) => a.wcId === wc.id) || null : null;
+}
+function pushAsk() {
+  const a = currentAsk();
+  uiView?.webContents.send('site-ask', a ? {
+    id: a.id, host: siteHost(a.origin),
+    text: a.kinds.map((k) => ASK_WORDS[k] || `use “${k}”`).join(' and '),
+    kinds: a.kinds,
+  } : null);
+  if (a) peekDock();
+}
+function answerAsk(id, answer) {
+  const i = asks.findIndex((a) => a.id === Number(id));
+  if (i === -1) return;
+  const [a] = asks.splice(i, 1);
+  const allow = answer === 'allow';
+  // 'allow' and 'block' are remembered; 'dismiss' (closing the question) is a no for now.
+  if (answer === 'allow' || answer === 'block') for (const k of a.kinds) (sitePerms[a.origin] ||= {})[k] = answer;
+  if (answer === 'allow' || answer === 'block') { saveSitePerms(); pushSettingsPage(); }
+  for (const cb of a.callbacks) cb(allow);
+  // Other questions from the same site for the same thing have their answer now.
+  for (let j = asks.length - 1; j >= 0; j--) {
+    const b = asks[j];
+    const saved = storedAnswer(b.origin, b.kinds);
+    if (saved) { asks.splice(j, 1); for (const cb of b.callbacks) cb(saved === 'allow'); }
+  }
+  pushAsk();
+}
+// A tab that leaves its page (or closes) no longer wants an answer.
+function dropAsks(wcId) {
+  let dropped = false;
+  for (let j = asks.length - 1; j >= 0; j--) {
+    if (asks[j].wcId !== wcId) continue;
+    for (const cb of asks.splice(j, 1)[0].callbacks) cb(false);
+    dropped = true;
+  }
+  if (dropped) pushAsk();
+}
 function setupPermissions() {
+  loadSitePerms();
+  const originOf = (url) => { try { const o = new URL(url).origin; return o === 'null' ? '' : o; } catch { return ''; } };
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
     if (wc === uiView?.webContents) return callback(false);
     if (ALWAYS_OK.has(permission)) return callback(true);
-    let origin = '';
-    try { origin = new URL(details.requestingUrl || wc.getURL()).origin; } catch { return callback(false); }
+    const origin = originOf(details.requestingUrl || wc.getURL());
+    if (!origin) return callback(false);
     // Extensions get what their manifest declared (approved when they were added); nothing else.
     if (origin.startsWith('chrome-extension://')) return callback(extensionDeclares(origin.slice(19), permission));
-    const key = `${origin}|${permission}`;
-    if (decisions.has(key)) return callback(decisions.get(key));
-    const label = { media: 'use your camera/microphone', geolocation: 'know your location', notifications: 'show notifications', 'clipboard-read': 'read your clipboard' }[permission] || `use "${permission}"`;
-    dialog.showMessageBox(win, {
-      type: 'question', buttons: ['Block', 'Allow'], defaultId: 0, cancelId: 0,
-      message: `${origin} wants to ${label}.`,
-    }).then(({ response }) => { decisions.set(key, response === 1); callback(response === 1); });
+    // Only tabs can ask (not a popup window an extension opened, say).
+    if (!tabs.some((t) => t.view.webContents === wc)) return callback(false);
+    const kinds = permKinds(permission, details);
+    const saved = storedAnswer(origin, kinds);
+    if (saved) return callback(saved === 'allow');
+    const same = asks.find((a) => a.wcId === wc.id && a.origin === origin && a.kinds.join() === kinds.join());
+    if (same) { same.callbacks.push(callback); return; }
+    asks.push({ id: ++askSeq, wcId: wc.id, origin, kinds, callbacks: [callback] });
+    if (wc === getTab()?.view.webContents) pushAsk();
+  });
+  // What a site sees when it looks (navigator.permissions, Notification.permission): what you
+  // answered. With no answer yet it's left as before.
+  session.defaultSession.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
+    if (ALWAYS_OK.has(permission)) return true;
+    const origin = originOf(requestingOrigin || details?.requestingUrl || '');
+    if (!origin || origin.startsWith('chrome-extension://') || wc === uiView?.webContents) return true;
+    const saved = storedAnswer(origin, permKinds(permission, details));
+    return saved ? saved === 'allow' : true;
   });
 }
 
@@ -3002,7 +3119,7 @@ function setupPermissions() {
 // open gets it through 'second-instance'); a Mac sends 'open-url' or 'open-file'. The installer
 // lists Eclipse as a browser on Windows (build/installer.nsh); package.json does it on Mac and Linux.
 const launchUrls = []; // links that arrived before the window was ready
-const OPENABLE_FILE = /\.(html?|xhtml|svg|txt)$/i;
+const OPENABLE_FILE = /\.(html?|xhtml|svg|txt|pdf)$/i;
 
 function urlsFromArgs(argv) {
   const urls = [];

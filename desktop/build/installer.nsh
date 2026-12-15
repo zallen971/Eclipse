@@ -29,6 +29,7 @@
   WriteRegStr SHCTX "${ECLIPSE_KEY}\Capabilities\FileAssociations" ".htm" "EclipseHTML"
   WriteRegStr SHCTX "${ECLIPSE_KEY}\Capabilities\FileAssociations" ".html" "EclipseHTML"
   WriteRegStr SHCTX "${ECLIPSE_KEY}\Capabilities\FileAssociations" ".xhtml" "EclipseHTML"
+  WriteRegStr SHCTX "${ECLIPSE_KEY}\Capabilities\FileAssociations" ".pdf" "EclipseHTML"
   WriteRegStr SHCTX "Software\RegisteredApplications" "Eclipse" "${ECLIPSE_KEY}\Capabilities"
   ; Tell Windows the list of apps changed.
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'

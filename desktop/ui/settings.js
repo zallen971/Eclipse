@@ -59,6 +59,7 @@ function render() {
 
 // ---- Ad and tracker blocking ----
 function renderBlocking() {
+  renderSitePerms();
   $('adblock').checked = state.adblock === 'on';
   const allow = state.adblockAllow || [];
   $('allowblock').hidden = state.adblock !== 'on' || !allow.length;
@@ -77,6 +78,51 @@ function renderBlocking() {
     r.append(label, btn);
     return r;
   }));
+}
+// ---- Site permissions (location, camera, …): what you answered, per site ----
+function renderSitePerms() {
+  const sites = state.sitePerms || [];
+  const list = $('permlist');
+  if (!sites.length) {
+    const r = document.createElement('div');
+    r.className = 'row';
+    const label = document.createElement('div');
+    label.className = 'label';
+    const small = document.createElement('small');
+    small.textContent = state.private
+      ? 'Sites ask before they use your location, camera, microphone or notifications. In a private window your answers are kept only until it closes.'
+      : 'Sites ask before they use your location, camera, microphone or notifications. Your answers are remembered and listed here.';
+    label.append(small);
+    r.append(label);
+    list.replaceChildren(r);
+    return;
+  }
+  list.replaceChildren(...sites.flatMap((site) => site.perms.map((p) => {
+    const r = document.createElement('div');
+    r.className = 'pw';
+    const label = document.createElement('div');
+    label.className = 'label';
+    const b = document.createElement('b');
+    b.textContent = site.host;
+    const small = document.createElement('small');
+    small.textContent = p.name;
+    label.append(b, small);
+    const sel = document.createElement('select');
+    sel.setAttribute('aria-label', `${p.name} for ${site.host}`);
+    for (const [v, t] of [['allow', 'Allowed'], ['block', 'Blocked']]) {
+      const o = document.createElement('option');
+      o.value = v; o.textContent = t; o.selected = p.value === v;
+      sel.append(o);
+    }
+    sel.onchange = () => api.call('sitePerm', { origin: site.origin, kind: p.kind, value: sel.value });
+    const btn = document.createElement('button');
+    btn.textContent = 'Forget';
+    btn.title = 'Ask again next time';
+    btn.setAttribute('aria-label', `Forget your answer for ${p.name} on ${site.host}`);
+    btn.onclick = () => api.call('sitePerm', { origin: site.origin, kind: p.kind, value: null });
+    r.append(label, sel, btn);
+    return r;
+  })));
 }
 $('adblock').onchange = () => api.call('set', { name: 'adblock', value: $('adblock').checked ? 'on' : 'off' });
 

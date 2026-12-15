@@ -69,6 +69,14 @@
               "public.html",
               "public.xhtml"
             ]
+          },
+          {
+            "CFBundleTypeName": "PDF document",
+            "CFBundleTypeRole": "Viewer",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": [
+              "com.adobe.pdf"
+            ]
           }
         ]
       }
@@ -82,7 +90,8 @@
       "syncDesktopName": true,
       "mimeTypes": [
         "text/html",
-        "application/xhtml+xml"
+        "application/xhtml+xml",
+        "application/pdf"
       ],
       "maintainer": "Eclipse"
     },

@@ -142,6 +142,7 @@ function openPanel(kind) {
   if (kind === 'spread') { renderSpread(); if (changed) send('spreadOpen'); }
   if (kind === 'library') { renderLibrary(); if (changed) send('menuOpened'); }
   if (kind === 'pagemenu') renderPageMenu();
+  if (kind === 'siteask') renderSiteAsk();
   panelEl.hidden = false;
   placePanel();
   syncMoreButton();
@@ -160,7 +161,8 @@ function closePanel(kind, { now = false } = {}) {
   bmPrompt = null;
   panelEl.classList.remove('show');
   clearTimeout(panelCloseTimer);
-  const finish = () => { if (!panel) { panelEl.hidden = true; send('panel', 0); } };
+  // A site's question waits for whatever was open to close, then comes back.
+  const finish = () => { if (!panel) { panelEl.hidden = true; send('panel', 0); if (siteAsk) openPanel('siteask'); } };
   if (now) finish(); else panelCloseTimer = setTimeout(finish, 170);
 }
 // Tell main.js how much room the panel needs (its height, the gap, and its shadow).
@@ -173,13 +175,13 @@ new ResizeObserver(reportPanel).observe(panelEl);
 // field, at its width; the others under their button, kept inside the window.
 function placePanel() {
   if (!panel || !topBar()) { panelEl.style.removeProperty('--panel-x'); panelEl.style.removeProperty('--pw'); return; }
-  const anchor = { suggest: $('field'), spread: $('tabsgrp'), library: $('more'), pagemenu: $('menubtn') }[panel];
+  const anchor = { suggest: $('field'), spread: $('tabsgrp'), library: $('more'), pagemenu: $('menubtn'), siteask: $('field') }[panel];
   if (!anchor) return;
   const r = anchor.getBoundingClientRect();
   if (panel === 'suggest') panelEl.style.setProperty('--pw', `${Math.round(r.width)}px`);
   else panelEl.style.removeProperty('--pw');
   const w = panelEl.offsetWidth;
-  const want = panel === 'suggest' ? r.left : panel === 'spread' ? r.left + r.width / 2 - w / 2 : r.right - w;
+  const want = panel === 'suggest' || panel === 'siteask' ? r.left : panel === 'spread' ? r.left + r.width / 2 - w / 2 : r.right - w;
   const x = Math.max(8, Math.min(innerWidth - w - 8, Math.round(want)));
   panelEl.style.setProperty('--panel-x', `${x}px`);
 }
@@ -590,6 +592,51 @@ window.addEventListener('focus', () => { libHold = false; });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && (panel === 'library' || panel === 'pagemenu')) { e.preventDefault(); closePanel(panel); send('focusPage'); }
 });
+
+// ---- A site asks for your location, camera, … (main.js remembers the answer) ----
+let siteAsk = null;
+const ASK_ICONS = {
+  geolocation: '<svg class="g" viewBox="0 0 16 16"><path d="M8 14.25s4.5-4.1 4.5-7.75a4.5 4.5 0 0 0-9 0c0 3.65 4.5 7.75 4.5 7.75z"/><circle cx="8" cy="6.5" r="1.6"/></svg>',
+  camera: '<svg class="g" viewBox="0 0 16 16"><rect x="1.75" y="4" width="9" height="8" rx="1.5"/><path d="m10.75 7 3.5-2v6l-3.5-2"/></svg>',
+  microphone: '<svg class="g" viewBox="0 0 16 16"><rect x="5.75" y="1.75" width="4.5" height="8" rx="2.25"/><path d="M3.5 8a4.5 4.5 0 0 0 9 0M8 12.5v2"/></svg>',
+  notifications: '<svg class="g" viewBox="0 0 16 16"><path d="M4 11.5V7a4 4 0 0 1 8 0v4.5l1 1.25H3zM6.5 14a1.6 1.6 0 0 0 3 0"/></svg>',
+  other: '<svg class="g" viewBox="0 0 16 16"><path d="M8 1.75 13 3.5v4c0 3.2-2.1 5.6-5 6.75C5.1 13.1 3 10.7 3 7.5v-4z"/></svg>',
+};
+on('site-ask', (a) => {
+  siteAsk = a;
+  if (!a) { if (panel === 'siteask') closePanel('siteask', { now: true }); return; }
+  if (panel === 'siteask') renderSiteAsk();
+  else if (!panel || panel === 'spread') openPanel('siteask'); // otherwise it waits for that panel to close
+});
+function answerSite(answer) {
+  if (!siteAsk) return;
+  send('siteAnswer', { id: siteAsk.id, answer });
+  siteAsk = null; // main.js sends the next question, if there is one
+  closePanel('siteask', { now: true });
+}
+function renderSiteAsk() {
+  const box = $('siteask');
+  const a = siteAsk;
+  if (!a) { box.replaceChildren(); return; }
+  const q = el('div', 'q');
+  q.append(svg(ASK_ICONS[a.kinds[0]] || ASK_ICONS.other));
+  const words = el('div');
+  const p = el('p');
+  p.id = 'siteasktext';
+  p.append(el('b', null, a.host), ` wants to ${a.text}`);
+  words.append(p, el('small', null, lastState?.private
+    ? 'Remembered until you close this private window.'
+    : 'Your answer is remembered for this site. Change it in Settings › Privacy.'));
+  q.append(words);
+  const btns = el('div', 'btns');
+  const block = el('button', null, 'Block');
+  block.onclick = () => answerSite('block');
+  const allow = el('button', 'primary', 'Allow');
+  allow.onclick = () => answerSite('allow');
+  btns.append(block, allow);
+  box.replaceChildren(q, btns);
+  box.onkeydown = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); answerSite('dismiss'); send('focusPage'); } };
+}
 
 function emptyState(title, text) {
   const box = el('div', 'empty');

@@ -216,6 +216,8 @@ body[data-mode="center"] #panel.show { translate: 0 0; }
 #panel[data-kind="library"] #library { display: flex; }
 #panel[data-kind="pagemenu"] #pagemenu { display: flex; }
 #panel[data-kind="pagemenu"] { --pw: 320px; }
+#panel[data-kind="siteask"] #siteask { display: flex; }
+#panel[data-kind="siteask"] { --pw: 340px; }
 #panel[data-kind="spread"] #spread { display: grid; }
 #panel[data-kind="spread"] { width: fit-content; }
 #panel[data-kind="suggest"] { --pw: min(680px, calc(100vw - 48px)); }
@@ -397,6 +399,22 @@ button.mi:disabled { opacity: .4; }
   animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .sep { height: 1px; background: var(--hover); margin: 4px 8px; flex: none; }
+
+/* ---- A site asking for a permission ---- */
+#siteask { flex-direction: column; gap: 14px; padding: 8px 8px 4px; }
+#siteask .q { display: flex; gap: 12px; align-items: flex-start; }
+#siteask .q svg.g { width: 18px; height: 18px; flex: none; margin-top: 1px; fill: none; stroke: var(--ink); stroke-width: 1.5;
+  stroke-linecap: round; stroke-linejoin: round; }
+#siteask .q div { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+#siteask p { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
+#siteask p b { font-weight: 600; }
+#siteask small { color: var(--muted); font-size: 12px; line-height: 1.35; }
+#siteask .btns { display: flex; justify-content: flex-end; gap: 8px; }
+#siteask .btns button { border: 0; border-radius: 8px; padding: 7px 16px; font-size: 13px; font-weight: 550;
+  background: var(--hover); color: var(--ink); }
+#siteask .btns button:hover { filter: brightness(.96); }
+#siteask .btns button.primary { background: var(--ink); color: var(--cap); }
+#siteask .btns button:focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
 
 /* ---- The toolbar at the top (Settings › Toolbar › At the top) ----
    A bar across the window with the page below it. Each part has an area of its own:
