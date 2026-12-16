@@ -1,0 +1,46 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src data:">
+<!-- Above an extension's side panel: its name and a close button. The view is as tall as the
+     panel, so its left edge also draws the line between the page and the panel (see main.js). -->
+<style>
+  :root {
+    --bg: #ffffff; --ink: #16181d; --muted: #6b707a; --hover: rgb(0 0 0 / .07); --line: rgb(16 18 24 / .12);
+    --note: #fff4e5; --note-ink: #7a4a00;
+    font: 13px/1 system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #16181d; --ink: #ecedef; --muted: #9a9fa8; --hover: rgb(255 255 255 / .09); --line: rgb(255 255 255 / .12);
+      --note: #3a2a12; --note-ink: #ffd8a0; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); user-select: none; }
+  body { border-left: 1px solid var(--line); }
+  #head { height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--line); }
+  #icon { width: 16px; height: 16px; flex: none; }
+  #icon[src=""] { visibility: hidden; }
+  #name { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #controlling { display: none; align-items: center; gap: 6px; height: 24px; padding: 0 4px 0 8px; border-radius: 6px;
+    background: var(--note); color: var(--note-ink); font-size: 12px; white-space: nowrap; }
+  body.controlling #controlling { display: flex; }
+  #controlling button { font: inherit; font-weight: 600; border: 0; background: transparent; color: inherit; height: 20px; padding: 0 6px; border-radius: 4px; }
+  #controlling button:hover { background: rgb(0 0 0 / .08); }
+  #close { width: 28px; height: 28px; border: 0; padding: 0; border-radius: 6px; background: transparent; color: var(--muted); display: grid; place-items: center; flex: none; }
+  #close:hover { background: var(--hover); color: var(--ink); }
+  #close:focus-visible, #controlling button:focus-visible { outline: 2px solid var(--muted); outline-offset: 1px; }
+  #close svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
+</style>
+</head>
+<body>
+  <div id="head">
+    <img id="icon" src="" alt="">
+    <span id="name"></span>
+    <span id="controlling" role="status"><span>Controlling this tab</span><button id="stop" title="Stop the extension from controlling this tab">Stop</button></span>
+    <button id="close" title="Close side panel" aria-label="Close side panel"><svg viewBox="0 0 10 10"><path d="M1 1l8 8M9 1L1 9"/></svg></button>
+  </div>
+<script src="sidepanel.js"></script>
+</body>
+</html>

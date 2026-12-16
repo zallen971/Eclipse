@@ -141,6 +141,13 @@ button.icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor;
 /* Moving a tab: the dragged dot or picture is lifted while the others make room. */
 .reordering, .reordering * { cursor: grabbing !important; }
 .dot.dragging::before { opacity: 1; transform: scale(1.35); }
+/* Tabs an extension grouped (chrome.tabGroups): a line in the group's color under the dot. */
+.dot.grouped { position: relative; }
+.dot.grouped::after { content: ""; position: absolute; left: 3px; right: 3px; bottom: 2px; height: 2px; border-radius: 2px; background: var(--group); }
+.card.grouped .shot { box-shadow: inset 0 3px 0 var(--group); }
+.card.grouped.active .shot { box-shadow: inset 0 3px 0 var(--group), 0 0 0 2px var(--site); }
+/* A tab an extension is controlling (chrome.debugger). */
+.dot.controlled::before { box-shadow: 0 0 0 2px #f59e0b; }
 .card.dragging { opacity: .6; }
 .card.dragging .shot { transform: scale(.95); }
 

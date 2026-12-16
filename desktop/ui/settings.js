@@ -61,6 +61,7 @@ function render() {
 function renderBlocking() {
   renderSitePerms();
   renderShortcuts();
+  renderExtShortcuts();
   $('adblock').checked = state.adblock === 'on';
   const allow = state.adblockAllow || [];
   $('allowblock').hidden = state.adblock !== 'on' || !allow.length;
@@ -104,6 +105,112 @@ function renderShortcuts() {
     }));
     return [head, box];
   }));
+}
+
+// ---- Extension shortcuts (manifest "commands"; chrome://extensions/shortcuts in Chrome) ----
+// Click a shortcut, then press keys. While it waits, main.js sends the keys here instead of letting
+// the menu act on them. Keys are written Chrome's way: "Ctrl" is Command on a Mac, "MacCtrl" is Control.
+const IS_MAC = /Mac/.test(navigator.platform);
+let recording = null; // { id, name, partial }
+let shortcutError = null; // { id, name, text }
+const MAC_KEYS = { MacCtrl: '⌃', Alt: '⌥', Shift: '⇧', Ctrl: '⌘', Comma: ',', Period: '.', Up: '↑', Down: '↓', Left: '←', Right: '→' };
+const PC_KEYS = { Comma: ',', Period: '.', Up: '↑', Down: '↓', Left: '←', Right: '→' };
+const KEY_CODES = { Comma: 'Comma', Period: 'Period', Space: 'Space', Insert: 'Insert', Delete: 'Delete', Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', MediaTrackNext: 'MediaNextTrack', MediaTrackPrevious: 'MediaPrevTrack', MediaPlayPause: 'MediaPlayPause', MediaStop: 'MediaStop' };
+function keyText(parts) {
+  if (!IS_MAC) return parts.map((p) => PC_KEYS[p] || p).join('+');
+  const order = ['MacCtrl', 'Alt', 'Shift', 'Ctrl'];
+  const mods = parts.filter((p) => order.includes(p)).sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  return [...mods, ...parts.filter((p) => !order.includes(p))].map((p) => MAC_KEYS[p] || p).join('');
+}
+function stopRecording() {
+  if (!recording) return;
+  recording = null;
+  api.call('recordKeys', false);
+  renderExtShortcuts();
+}
+function startRecording(id, name) {
+  recording = { id, name, partial: [] };
+  shortcutError = null;
+  api.call('recordKeys', true);
+  renderExtShortcuts();
+}
+async function chooseShortcut(id, name, key) {
+  const r = await api.call('extShortcut', { id, name, key });
+  shortcutError = r?.error ? { id, name, text: r.error } : null;
+  renderExtShortcuts();
+}
+api.onKey?.((k) => {
+  if (!recording) return;
+  const { id, name } = recording;
+  const plain = !k.meta && !k.control && !k.alt && !k.shift;
+  if (k.key === 'Escape' && plain) { stopRecording(); return; }
+  if ((k.key === 'Backspace' || k.key === 'Delete') && plain) { stopRecording(); chooseShortcut(id, name, ''); return; }
+  const mods = [];
+  if (IS_MAC ? k.meta : k.control) mods.push('Ctrl');
+  if (IS_MAC && k.control) mods.push('MacCtrl');
+  if (k.alt) mods.push('Alt');
+  if (k.shift) mods.push('Shift');
+  const c = k.code || '';
+  const key = /^Key[A-Z]$/.test(c) ? c.slice(3) : /^Digit[0-9]$/.test(c) ? c.slice(5) : KEY_CODES[c] || null;
+  if (!key) { recording.partial = mods; renderExtShortcuts(); return; } // only modifiers so far
+  if (!/^Media/.test(key) && !mods.some((m) => m === 'Ctrl' || m === 'Alt' || m === 'MacCtrl')) {
+    shortcutError = { id, name, text: IS_MAC ? 'Include ⌘, ⌃ or ⌥.' : 'Include Ctrl or Alt.' };
+    recording.partial = [];
+    renderExtShortcuts();
+    return;
+  }
+  stopRecording();
+  chooseShortcut(id, name, [...mods, key].join('+'));
+});
+window.addEventListener('blur', stopRecording);
+
+function renderExtShortcuts() {
+  const list = state.extShortcuts || [];
+  $('extshortcuthint').textContent = list.length
+    ? `Click a shortcut, then press the keys you want (with ${IS_MAC ? '⌘, ⌃ or ⌥' : 'Ctrl or Alt'}). Esc cancels; Backspace removes it.`
+    : 'Extensions you add can offer keyboard shortcuts. They’ll appear here, and you can change them.';
+  $('extshortcutlist').replaceChildren(...list.flatMap((ext) => {
+    const head = document.createElement('div');
+    head.className = 'hint';
+    head.style.margin = '18px 4px 8px';
+    head.textContent = ext.name;
+    const box = document.createElement('div');
+    box.className = 'group';
+    box.append(...ext.commands.map((c) => {
+      const r = document.createElement('div');
+      r.className = 'row key';
+      const label = document.createElement('div');
+      label.className = 'label';
+      label.textContent = c.description;
+      const keys = document.createElement('div');
+      keys.className = 'keys';
+      const rec = recording && recording.id === ext.id && recording.name === c.name;
+      const btn = document.createElement('button');
+      btn.className = 'keybtn' + (rec ? ' recording' : c.label ? '' : ' unset');
+      btn.textContent = rec ? (recording.partial.length ? `${keyText(recording.partial)}…` : 'Press keys…') : c.label || 'Not set';
+      btn.setAttribute('aria-label', `${c.description}: ${c.label || 'no shortcut'}. Change`);
+      btn.onclick = () => (rec ? stopRecording() : startRecording(ext.id, c.name));
+      keys.append(btn);
+      if (c.label && !rec) {
+        const clear = document.createElement('button');
+        clear.textContent = 'Remove';
+        clear.setAttribute('aria-label', `Remove the shortcut for ${c.description}`);
+        clear.onclick = () => chooseShortcut(ext.id, c.name, '');
+        keys.append(clear);
+      }
+      r.append(label, keys);
+      if (shortcutError && shortcutError.id === ext.id && shortcutError.name === c.name) {
+        r.classList.add('haserror');
+        const e = document.createElement('div');
+        e.className = 'error';
+        e.textContent = shortcutError.text;
+        r.append(e);
+      }
+      return r;
+    }));
+    return [head, box];
+  }));
+  if (recording) $('extshortcutlist').querySelector('.keybtn.recording')?.focus();
 }
 
 // ---- Site permissions (location, camera, …): what you answered, per site ----

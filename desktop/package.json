@@ -34,6 +34,8 @@
       "cloudfolders.js",
       "passwords.js",
       "passwords-preload.js",
+      "extension-apis.js",
+      "extension-apis.preload.js",
       "blocker.js",
       "updates.js",
       "ui/**/*",

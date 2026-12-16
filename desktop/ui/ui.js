@@ -389,6 +389,18 @@ reorderable(dotsEl, '.dot');
 reorderable($('spread'), '.card');
 const dotsOrderChanged = (state) => [...dotsEl.children].map((n) => Number(n.dataset.id)).join() !== state.tabs.map((t) => t.id).join();
 
+// A tab an extension put in a group (chrome.tabGroups) gets the group's color; one an extension is
+// controlling (chrome.debugger) is marked too. Chrome's group colors:
+const GROUP_COLORS = { grey: '#5f6368', blue: '#1a73e8', red: '#d93025', yellow: '#f9ab00', green: '#188038', pink: '#d01884', purple: '#a142f4', cyan: '#007b83', orange: '#fa903e' };
+function markGroup(node, t) {
+  if (t.group) {
+    node.classList.add('grouped');
+    node.style.setProperty('--group', GROUP_COLORS[t.group.color] || GROUP_COLORS.grey);
+    if (t.group.title) node.title = `${t.group.title} · ${t.title}`;
+  }
+  if (t.controlled) node.classList.add('controlled');
+}
+
 function renderSpread() {
   const state = lastState;
   if (!state) return;
@@ -399,6 +411,7 @@ function renderSpread() {
     const name = t.url ? siteName(t.url) : 'New tab';
     const card = el('div', 'card' + (t.id === state.activeId ? ' active' : ''));
     card.dataset.id = t.id;
+    markGroup(card, t);
     card.tabIndex = 0;
     card.role = 'button';
     card.setAttribute('aria-label', t.title);
@@ -1203,6 +1216,7 @@ function render(state) {
     const dot = el('button', 'dot' + (t.id === state.activeId ? ' active' : '') + (t.loading ? ' loading' : ''));
     dot.role = 'tab';
     dot.dataset.id = t.id;
+    markGroup(dot, t);
     dot.setAttribute('aria-label', t.title);
     dot.setAttribute('aria-selected', String(t.id === state.activeId));
     dot.onclick = () => send('switchTab', t.id);

@@ -54,6 +54,14 @@ gives you the dock described next.
     **Add to Chrome** installs into this browser after showing what the extension will be able to do.
     **Load from folder…** adds an unpacked extension (for developers). Extensions can also add items
     to the right-click menu.
+  - **Extension side panels:** extensions that have a side panel (such as Claude) open it at the right of
+    the window, beside the page, with the extension's name and a close button above it. A panel opened
+    for one tab shows only on that tab. While an extension controls a tab (Claude acting in the page, for
+    example), the panel's header says so, with a **Stop** button, and the tab's dot has an amber ring.
+    Tabs an extension groups show the group's color under their dot.
+  - **Extension shortcuts:** extensions' keyboard shortcuts work as in Chrome. Each gets the key the extension
+    suggests unless the browser or another extension already uses it. Change or remove them in
+    Settings › Extension shortcuts: click a shortcut and press the keys you want.
   Click back into the page or press Esc to close the menu.
 - The three small dots at the left of the capsule close, minimize and maximize the window. Drag the
   capsule to move the window.
@@ -269,10 +277,15 @@ in other browsers. Eclipse's own pages follow the system.
 
 **About extensions.** Support comes from the open-source (MIT) libraries
 [electron-chrome-extensions](https://github.com/samuelmaddock/electron-browser-shell) and electron-chrome-web-store.
-Most popular extensions work, but this is not Chrome: some extension features are missing (for example
-keyboard shortcuts for extensions, Chrome sync, and anything an extension sets up only in
-`chrome.runtime.onInstalled`). Web Store extensions are kept up to date automatically. They are stored in
-the app's data folder under `Extensions`, and which ones are turned off is kept in `extensions.json`.
+Eclipse adds what those libraries lack, the way Chrome does it (`desktop/extension-apis.js` and
+`extension-apis.preload.js`): side panels (`chrome.sidePanel`), tab groups (`chrome.tabGroups`, `tabs.group`),
+keyboard shortcuts (`chrome.commands`), web sign-in windows (`chrome.identity.launchWebAuthFlow`), messages from
+the extension's own websites (`externally_connectable`, used by Claude's sign-in), `chrome.debugger` for the tabs it
+may access, `tabs.captureVisibleTab`, and side panels in `runtime.getContexts`. Most popular extensions work, but
+this is not Chrome: some features are still missing (for example Chrome sync, signing in with a Google account
+through `chrome.identity.getAuthToken`, and anything an extension sets up only in `chrome.runtime.onInstalled`).
+Web Store extensions are kept up to date automatically. They are stored in the app's data folder under
+`Extensions`; which ones are turned off, and the shortcuts you chose, are kept in `extensions.json`.
 
 **About Google sign-in.** Google refuses to sign in browsers built on Electron ("This browser or app may
 not be secure"). Eclipse has two ways past that (`setupSignIn` in `main.js` and `signin-preload.js`):

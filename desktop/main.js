@@ -20,6 +20,8 @@ const fs = require('fs');
 // Chrome extension support (MIT-licensed): extension APIs, and installing from the Chrome Web Store.
 const { ElectronChromeExtensions } = require('electron-chrome-extensions');
 const { installChromeWebStore, uninstallExtension, downloadExtension } = require('electron-chrome-web-store');
+// What the library lacks (side panels, tab groups, sign-in windows, debugger, shortcuts): see extension-apis.js.
+const { createExtensionApis, normAccelerator } = require('./extension-apis');
 
 // ---- Settings you may want to change ----------------------------------------
 const APP_NAME = 'Eclipse';
@@ -341,7 +343,7 @@ function createWindow() {
   win.on('unmaximize', pushState);
   win.on('enter-full-screen', pushState);
   win.on('leave-full-screen', pushState);
-  win.on('closed', () => { win = null; uiView = null; topView = null; topbar.shown = false; tabs.length = 0; stopCursorWatch(); });
+  win.on('closed', () => { win = null; uiView = null; topView = null; sidePanelHead = null; sidePanels.length = 0; topbar.shown = false; tabs.length = 0; stopCursorWatch(); });
   startCursorWatch();
   layout();
 }
@@ -363,7 +365,9 @@ function layoutPages() {
   if (!win) return;
   const { width, height } = win.getContentBounds();
   const y = pageTop();
-  for (const t of tabs) t.view.setBounds({ x: 0, y, width, height: Math.max(0, height - y) });
+  const w = Math.max(0, width - sidePanelRoom()); // an extension's side panel sits beside the page
+  for (const t of tabs) t.view.setBounds({ x: 0, y, width: w, height: Math.max(0, height - y) });
+  layoutSidePanel();
 }
 function layout() {
   if (!win) return;
@@ -483,7 +487,9 @@ const dock = {
 };
 
 function dockRect(mode) {
-  const { width: W, height: H } = win.getContentBounds();
+  const { width: full, height: H } = win.getContentBounds();
+  // The floating dock stays over the page; the toolbar at the top spans the window.
+  const W = mode === 'top' || mode === 'tophide' ? full : Math.max(DOCK.restWidth, full - sidePanelRoom());
   if (mode === 'tophide') return { x: 0, y: 0, width: W, height: 0 };
   if (mode === 'top') {
     const below = Math.max(dock.panel, dock.finding ? TOOLBAR.findRoom : 0);
@@ -609,6 +615,98 @@ function setPanelHeight(px) {
   dock.panel = h;
   updateDock();
   if (dock.mode && !tucked(dock.mode) && !dock.anim) setDockBounds(dock.mode);
+}
+
+// ---- Extension side panels (chrome.sidePanel) -------------------------------------------
+// As in Chrome: an extension's page at the right of the window, beside the page, under a header
+// with the extension's name and a close button. A panel opened for one tab shows while that tab
+// does; one opened for the window shows beside every tab (unless that tab has its own).
+const SIDE_PANEL = { width: 400, minPage: 360, head: 40 };
+const sidePanels = []; // { extensionId, tabId (null: the whole window), view }
+let sidePanelHead = null; // ui/sidepanel.html: the header, and the line between page and panel
+
+function visibleSidePanel() {
+  return sidePanels.find((p) => p.tabId != null && p.tabId === activeId) || sidePanels.find((p) => p.tabId == null) || null;
+}
+// How wide the panel is (it leaves the page at least minPage).
+function sidePanelRoom() {
+  if (!win || !visibleSidePanel()) return 0;
+  return Math.max(0, Math.min(SIDE_PANEL.width, win.getContentBounds().width - SIDE_PANEL.minPage));
+}
+function layoutSidePanel() {
+  if (!win) return;
+  const shown = visibleSidePanel();
+  for (const p of sidePanels) p.view.setVisible(p === shown);
+  if (!shown) { sidePanelHead?.setVisible(false); return; }
+  const { width: W, height: H } = win.getContentBounds();
+  const w = sidePanelRoom();
+  const y = pageTop();
+  sidePanelHead.setBounds({ x: W - w, y, width: w, height: Math.max(0, H - y) });
+  sidePanelHead.setVisible(true);
+  shown.view.setBounds({ x: W - w + 1, y: y + SIDE_PANEL.head, width: Math.max(0, w - 1), height: Math.max(0, H - y - SIDE_PANEL.head) });
+}
+function pushSidePanelHead() {
+  const p = visibleSidePanel();
+  if (!p || !sidePanelHead) return;
+  const info = extKnown.get(p.extensionId);
+  const controlling = activeId != null && extApis ? extApis.debuggingExtensions(activeId).includes(p.extensionId) : false;
+  sidePanelHead.webContents.send('side-panel', { name: info ? extensionName(info) : '', icon: info ? extensionIcon(info) : null, controlling });
+}
+function openSidePanel({ extensionId, tabId = null, url }) {
+  if (!win) return null;
+  if (!sidePanelHead) {
+    sidePanelHead = new WebContentsView({
+      webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, session: session.fromPartition('dock-ui') },
+    });
+    sidePanelHead.setBackgroundColor(windowBackground());
+    sidePanelHead.setVisible(false);
+    win.contentView.addChildView(sidePanelHead);
+    sidePanelHead.webContents.loadFile(path.join(__dirname, 'ui', 'sidepanel.html'), { query: { platform: process.platform } });
+    sidePanelHead.webContents.on('did-finish-load', pushSidePanelHead);
+  }
+  // One panel per tab, and one for the window: a different extension's takes its place.
+  let p = sidePanels.find((x) => (x.tabId ?? null) === (tabId ?? null));
+  if (p && p.extensionId !== extensionId) { closeSidePanel(p); p = null; }
+  if (p) {
+    if (p.view.webContents.getURL() !== url) p.view.webContents.loadURL(url);
+  } else {
+    const view = new WebContentsView({ webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false } });
+    view.setBackgroundColor(windowBackground());
+    p = { extensionId, tabId, view, url };
+    sidePanels.push(p);
+    const wc = view.webContents;
+    // The panel closed itself (window.close()).
+    wc.once('destroyed', () => { if (sidePanels.includes(p)) closeSidePanel(p); });
+    wc.setWindowOpenHandler(({ url: u, disposition }) => {
+      if (/^https?:/i.test(u)) newTab(u, { activate: disposition !== 'background-tab' });
+      return { action: 'deny' };
+    });
+    wc.on('did-navigate', (_e, u) => { p.url = u; });
+    win.contentView.addChildView(view);
+    raiseOverlays();
+    wc.loadURL(url);
+  }
+  layout();
+  pushSidePanelHead();
+  if (visibleSidePanel() === p) p.view.webContents.focus();
+  return p.view.webContents;
+}
+function closeSidePanel(p) {
+  const i = sidePanels.indexOf(p);
+  if (i === -1) return;
+  sidePanels.splice(i, 1);
+  const wc = p.view.webContents;
+  const hadFocus = !!wc && !wc.isDestroyed() && wc.isFocused();
+  win?.contentView.removeChildView(p.view);
+  if (wc && !wc.isDestroyed()) wc.close();
+  extApis?.panelClosed({ extensionId: p.extensionId, tabId: p.tabId, url: p.url });
+  layout();
+  pushSidePanelHead();
+  if (hadFocus) getTab()?.view.webContents.focus();
+}
+function closeVisibleSidePanel() {
+  const p = visibleSidePanel();
+  if (p) closeSidePanel(p);
 }
 
 // ---- History (stored on this computer only, in history.json) ---------------------
@@ -964,9 +1062,11 @@ function downloadAction(action, id) {
 // Store live in userData/Extensions (managed by electron-chrome-web-store); extensions loaded
 // from a folder stay where they are. Which ones are turned off is kept in extensions.json.
 let extensions = null; // ElectronChromeExtensions
+let extApis = null; // extension-apis.js
 const extDir = () => path.join(app.getPath('userData'), 'Extensions');
 const extPrefsFile = () => path.join(app.getPath('userData'), 'extensions.json');
 let extPrefs = { disabled: [], unpacked: [], changed: {} }; // unpacked: [{ id, path }]; changed: id -> when you last added, turned on or off (for sync)
+// extPrefs.shortcuts: id -> { command name -> key you chose (Chrome's form, '' for none) }
 const extKnown = new Map(); // id -> { id, path, manifest, store }
 const extIcons = new Map(); // `${id}@${version}` -> data URL
 const justInstalled = new Set();
@@ -1015,20 +1115,32 @@ function discoverExtensions() {
 async function loadExtension(info) {
   const ext = await sessionExtensions().loadExtension(info.path);
   // Manifest V3 extensions run in a service worker; start it so the extension is ready at once.
+  // (Not waited for: some workers never report that they've started, and the next extension
+  // would never load.)
   if (ext.manifest.manifest_version === 3 && ext.manifest.background?.service_worker) {
-    await session.defaultSession.serviceWorkers.startWorkerForScope(`chrome-extension://${ext.id}`).catch(() => {});
+    session.defaultSession.serviceWorkers.startWorkerForScope(`chrome-extension://${ext.id}/`).catch(() => {});
   }
   return ext;
 }
 
 async function setupExtensions() {
   loadExtPrefs();
+  // Before the library's own preload, so ours runs first (see extension-apis.preload.js).
+  for (const type of ['frame', 'service-worker']) {
+    session.defaultSession.registerPreloadScript({ id: `eclipse-extension-apis-${type}`, type, filePath: path.join(__dirname, 'extension-apis.preload.js') });
+  }
   extensions = new ElectronChromeExtensions({
     session: session.defaultSession,
     // chrome.tabs / chrome.windows calls from extensions act on our tabs.
     createTab: async (details) => {
       const tab = newTab(details.url || homeUrl(), { activate: details.active !== false });
       return [tab.view.webContents, win];
+    },
+    // Where each tab is, and its group, for chrome.tabs.
+    assignTabDetails: (details, wc) => {
+      const i = tabs.findIndex((t) => t.id === wc.id);
+      if (i >= 0) details.index = i;
+      details.groupId = extApis ? extApis.groupOf(wc.id) : -1;
     },
     // (Adding a tab makes the library select it; newTab decides that itself.)
     selectTab: (wc) => { if (!addingTab && getTab(wc.id)) switchTab(wc.id); },
@@ -1039,6 +1151,45 @@ async function setupExtensions() {
       return win;
     },
     removeWindow: () => {}, // extensions may not close the browser window
+  });
+  extApis = createExtensionApis({
+    session: session.defaultSession,
+    extensions,
+    host: {
+      tabIds: () => tabs.map((t) => t.id),
+      tabWebContents: (id) => { const wc = getTab(id)?.view.webContents; return wc && !wc.isDestroyed() ? wc : null; },
+      activeTabId: () => activeId ?? null,
+      selectTab: (id) => { if (getTab(id)) switchTab(id); },
+      moveTab: (id, index) => moveTab(id, index),
+      windowId: () => win?.id ?? -1,
+      window: () => win,
+      isOwnPage: (url) => isOwnPageUrl(url),
+      openPanel: openSidePanel,
+      closePanel: ({ extensionId, tabId }) => {
+        const p = sidePanels.find((x) => x.extensionId === extensionId && (x.tabId ?? null) === (tabId ?? null));
+        if (p) closeSidePanel(p);
+      },
+      panels: () => {
+        const shown = visibleSidePanel();
+        return sidePanels.filter((p) => p.view.webContents && !p.view.webContents.isDestroyed())
+          .map((p) => ({ extensionId: p.extensionId, tabId: p.tabId, wc: p.view.webContents, visible: p === shown }));
+      },
+      focusPanel: (wc) => {
+        const p = sidePanels.find((x) => x.view.webContents === wc);
+        if (!p) return;
+        if (p.tabId != null && p.tabId !== activeId) switchTab(p.tabId);
+        wc.focus();
+      },
+      activateAction: (id) => { peekDock(); activateExtension(id); },
+      groupsChanged: pushState,
+      debuggingChanged: () => { pushState(); pushSidePanelHead(); },
+      extensionOrder: () => [...extKnown.values()].map((i) => sessionExtensions().getExtension(i.id)).filter(Boolean),
+      shortcutOverride: (id, name) => (Object.hasOwn(extPrefs.shortcuts?.[id] || {}, name) ? extPrefs.shortcuts[id][name] : undefined),
+      extensionName: (id) => { const i = extKnown.get(id); return i ? extensionName(i) : id; },
+      localize: (id, text) => { const i = extKnown.get(id); return i ? extensionMessage(i, text) : text; },
+      keyLabel,
+      openShortcutsPage: () => openSettings('extension-shortcuts')?.view.webContents,
+    },
   });
   extensions.on('browser-action-popup-created', (popup) => {
     dock.popup = true;
@@ -1054,9 +1205,10 @@ async function setupExtensions() {
       Object.assign(extKnown.get(ext.id), { path: ext.path, manifest: ext.manifest }); // e.g. updated
     }
     pushExtensions();
+    buildMenuSoon(); // its keyboard shortcuts
     if (justInstalled.delete(ext.id)) { openLibrary('extensions'); syncSoon(); }
   });
-  sessionExtensions().on('extension-unloaded', () => pushExtensions());
+  sessionExtensions().on('extension-unloaded', () => { pushExtensions(); buildMenuSoon(); });
 
   await installChromeWebStore({
     session: session.defaultSession,
@@ -1133,8 +1285,10 @@ function extensionDeclares(id, permission) {
 function extensionName(info) {
   const loaded = sessionExtensions().getExtension(info.id);
   if (loaded?.name && !loaded.name.startsWith('__MSG_')) return loaded.name;
-  const raw = info.manifest.name || info.id;
-  const m = /^__MSG_(\w+)__$/.exec(raw);
+  return extensionMessage(info, info.manifest.name || info.id);
+}
+function extensionMessage(info, raw) {
+  const m = /^__MSG_(\w+)__$/.exec(String(raw ?? ''));
   if (!m) return raw;
   const locales = [app.getLocale().replace('-', '_'), app.getLocale().split('-')[0], info.manifest.default_locale, 'en'].filter(Boolean);
   for (const loc of locales) {
@@ -1392,7 +1546,7 @@ function startCursorWatch() {
     // while the cursor is on it (or on what's open below it).
     const near = topStyle()
       ? x >= 0 && x <= b.width && y >= -12 && y < (dock.mode === 'top' ? TOOLBAR.height + dock.panel + 6 : TOOLBAR.nearY)
-      : x >= 0 && x <= b.width && y <= b.height && y >= b.height - DOCK.nearY && Math.abs(x - b.width / 2) <= DOCK.nearX;
+      : x >= 0 && x <= b.width && y <= b.height && y >= b.height - DOCK.nearY && Math.abs(x - (b.width - sidePanelRoom()) / 2) <= DOCK.nearX;
     if (near === dock.near) { clearTimeout(dock.leaveTimer); dock.leaveTimer = null; return; }
     if (near) {
       clearTimeout(dock.leaveTimer); dock.leaveTimer = null;
@@ -1527,6 +1681,15 @@ function newTab(url = homeUrl(), { activate = true, restore = null } = {}) {
   } finally { addingTab = false; }
   // Esc stops a page that's loading (and still reaches the page).
   wc.on('before-input-event', (_e, input) => {
+    // Settings is waiting for a shortcut: the keys go to it, not to the menu.
+    if (shortcutRecorder === wc.id && input.type === 'keyDown') {
+      if (!isSettingsUrl(wc.getURL())) shortcutRecorder = null;
+      else {
+        _e.preventDefault();
+        wc.send('settings-key', { key: input.key, code: input.code, shift: input.shift, control: input.control, alt: input.alt, meta: input.meta });
+        return;
+      }
+    }
     if (input.type === 'keyDown' && input.key === 'Escape' && !input.control && !input.meta && !input.alt && !input.shift && tab.loading) wc.stop();
   });
   if (restore) {
@@ -1543,6 +1706,7 @@ function switchTab(id) {
   if (id !== activeId) stopFind({ focusPage: false });
   activeId = id;
   for (const t of tabs) t.view.setVisible(t.id === id);
+  if (sidePanels.length) { layout(); pushSidePanelHead(); } // a tab's own side panel shows with it
   extensions?.selectTab(tab.view.webContents);
   pushState();
   pushAsk();
@@ -1567,6 +1731,7 @@ function closeTab(id = activeId) {
   const i = tabs.findIndex((t) => t.id === id);
   if (i === -1) return;
   const [tab] = tabs.splice(i, 1);
+  for (const p of sidePanels.filter((x) => x.tabId === id)) closeSidePanel(p); // its side panel goes with it
   // The page may already be gone (it closed itself): then there's no page to close, and the
   // view no longer has it (view.webContents is undefined).
   const wc = tab.view.webContents;
@@ -1708,6 +1873,8 @@ function pushState() {
       favicon: t.favicon,
       loading: t.loading,
       themeColor: t.themeColor,
+      group: extApis?.groupInfo(t.id) || null, // chrome.tabGroups
+      controlled: !!extApis?.isDebugging(t.id), // an extension is using chrome.debugger on it
     })),
     activeId,
     active: wc ? {
@@ -1988,6 +2155,13 @@ function errorPage(url, code, desc) {
 ipcMain.on('ui', (event, action, arg) => {
   // Only the trusted UI may drive tabs; the top bar only has the window buttons.
   const fromTopBar = topView && event.sender === topView.webContents;
+  // The side panel's header: its close button, and "Stop" while its extension controls the tab.
+  if (sidePanelHead && event.sender === sidePanelHead.webContents) {
+    const p = visibleSidePanel();
+    if (action === 'sidePanelClose') closeVisibleSidePanel();
+    if (action === 'sidePanelStop' && p && activeId != null) extApis?.detach(activeId);
+    return;
+  }
   if (fromTopBar ? !['winClose', 'winMinimize', 'winMaximize'].includes(action) : event.sender !== uiView?.webContents) return;
   const wc = getTab()?.view.webContents;
   switch (action) {
@@ -2599,8 +2773,42 @@ function buildMenu() {
       ]),
     ] },
   ];
-  menuShortcuts = shortcutList(template);
+  const extensionKeys = addExtensionShortcuts(template);
+  menuShortcuts = shortcutList(template); // (without the extensions' keys: Settings lists those itself)
+  template.find((t) => t.label === 'View').submenu.push(...extensionKeys);
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+let buildMenuTimer = null;
+function buildMenuSoon() {
+  clearTimeout(buildMenuTimer);
+  buildMenuTimer = setTimeout(() => { buildMenuTimer = null; buildMenu(); pushSettingsPage(); }, 200);
+}
+
+// Extensions' keyboard shortcuts (manifest "commands"), as Chrome does them: each gets the key you
+// chose in Settings › Extension shortcuts, or else the one the extension suggests, unless that key
+// is taken by the browser or an earlier extension. A key that's only a second way to do something
+// (like Ctrl+E for the address field) goes to the extension. Returns the menu items for the keys.
+let reservedKeys = new Map(); // normalized accelerator -> what it does
+function addExtensionShortcuts(template) {
+  reservedKeys = new Map();
+  const walk = (items) => {
+    for (const it of items) {
+      if (Array.isArray(it.submenu)) walk(it.submenu);
+      if (it.accelerator && it.visible !== false) reservedKeys.set(normAccelerator(it.accelerator), (it.label || '').replace(/…$/, ''));
+    }
+  };
+  walk(template);
+  const roles = [['CmdOrCtrl+Z', 'Undo'], ['Shift+CmdOrCtrl+Z', 'Redo'], ['CmdOrCtrl+X', 'Cut'], ['CmdOrCtrl+C', 'Copy'], ['CmdOrCtrl+V', 'Paste'], ['CmdOrCtrl+A', 'Select All'],
+    ...(IS_MAC ? [['Cmd+Q', 'Quit'], ['Cmd+H', 'Hide'], ['Alt+Cmd+H', 'Hide Others'], ['Cmd+M', 'Minimize'], ['Ctrl+Cmd+F', 'Full Screen']] : [['Ctrl+Y', 'Redo'], ['F11', 'Full Screen']])];
+  for (const [k, label] of roles) reservedKeys.set(normAccelerator(k), label);
+  if (!extApis) return [];
+  const items = extApis.assignShortcuts(reservedKeys);
+  if (!items.length) return [];
+  const taken = new Set(items.map((i) => normAccelerator(i.accelerator)));
+  for (const top of template) {
+    if (Array.isArray(top.submenu)) top.submenu = top.submenu.filter((it) => !(it.visible === false && it.accelerator && taken.has(normAccelerator(it.accelerator))));
+  }
+  return items.map((i) => hidden(`${i.extensionId} ${i.name}`, i.accelerator, () => extApis.runCommand(i.extensionId, i.name)));
 }
 
 // ---- Settings (settings.json; the Settings page is ui/settings.html) ---------------
@@ -2656,7 +2864,9 @@ function openSettings(section = '') {
   if (open) {
     switchTab(open.id);
     if (section) open.view.webContents.executeJavaScript(`window.showSection && showSection(${JSON.stringify(section)})`).catch(() => {});
-  } else newTab(url);
+    return open;
+  }
+  return newTab(url);
 }
 
 // What the Settings page shows. Sent when it asks, and again whenever something changes.
@@ -2666,6 +2876,7 @@ function settingsPageState() {
     toolbar: getSetting('toolbar'),
     toolbarHide: getSetting('toolbarHide'),
     shortcuts: menuShortcuts,
+    extShortcuts: extApis ? extApis.shortcutList() : [],
     homePage: getSetting('homePage'),
     startShows: getSetting('startShows'),
     startFolder: parseFolder(getSetting('startFolder')),
@@ -2724,9 +2935,32 @@ ipcMain.handle('settings', async (event, action, arg) => {
     case 'profileColor': return setProfileColor(String(arg?.id), String(arg?.color));
     case 'profileRemove': return removeProfile(String(arg));
     case 'profileOpen': launchProfile(String(arg)); return true;
+    case 'extShortcut': return setExtensionShortcut(String(arg?.id), String(arg?.name), arg?.key);
+    case 'recordKeys': shortcutRecorder = arg ? event.sender.id : null; return true;
   }
   return null;
 });
+
+// Settings › Extension shortcuts. key: Chrome's form ("Ctrl+Shift+Y"), '' for none, null for the
+// extension's own suggestion.
+let shortcutRecorder = null; // the Settings page's webContents id while it waits for you to press keys
+function setExtensionShortcut(id, name, key) {
+  const ext = sessionExtensions().getExtension(id);
+  if (!ext || !extApis || !Object.hasOwn(ext.manifest.commands || {}, name)) return { error: 'That extension isn’t on.' };
+  extPrefs.shortcuts = extPrefs.shortcuts || {};
+  const mine = extPrefs.shortcuts[id] || {};
+  if (key == null) delete mine[name];
+  else {
+    const error = extApis.checkShortcut(id, name, String(key), reservedKeys);
+    if (error) return { error };
+    mine[name] = String(key);
+  }
+  extPrefs.shortcuts[id] = mine;
+  saveExtPrefs();
+  buildMenu();
+  pushSettingsPage();
+  return { ok: true };
+}
 
 // ---- Importing bookmarks (see import.js) ----------------------------------------------
 const BookmarkImport = require('./import');
