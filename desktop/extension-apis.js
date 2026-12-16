@@ -279,7 +279,7 @@ function createExtensionApis({ session, extensions, host }) {
   ipcMain.handle('eclipse-crx-external', async (event, extensionId, message) => {
     const frame = event.senderFrame;
     const url = frame?.url || '';
-    if (event.sender.session !== session || !frame || frame.parent) return { error: 'Could not establish connection. Receiving end does not exist.' };
+    if (event.sender.session !== session || !frame) return { error: 'Could not establish connection. Receiving end does not exist.' };
     const ext = getExtension(String(extensionId));
     if (!ext || !(ext.manifest.externally_connectable?.matches || []).some((p) => matchesPattern(p, url))) {
       return { error: 'Could not establish connection. Receiving end does not exist.' };
@@ -288,7 +288,9 @@ function createExtensionApis({ session, extensions, host }) {
     if (!listeners.length) return { error: 'Could not establish connection. Receiving end does not exist.' };
     const wc = event.sender;
     const isTab = host.tabIds().includes(wc.id);
-    const sender = { url, origin: new URL(url).origin, frameId: 0, documentLifecycle: 'active', ...(isTab ? { tab: tabDetails(wc) } : {}) };
+    // As in Chrome: a frame in a tab has the tab; one in an extension's side panel has none.
+    const frameId = frame.parent ? (frame.frameTreeNodeId || frame.routingId || 1) : 0;
+    const sender = { url, origin: new URL(url).origin, frameId, documentLifecycle: 'active', ...(isTab ? { tab: tabDetails(wc) } : {}) };
     const requestId = crypto.randomUUID();
     return new Promise((resolve) => {
       const timer = setTimeout(() => { pendingReplies.delete(requestId); resolve({ noResponse: true }); }, 5 * 60 * 1000);

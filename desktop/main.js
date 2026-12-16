@@ -670,7 +670,10 @@ function openSidePanel({ extensionId, tabId = null, url }) {
   if (p) {
     if (p.view.webContents.getURL() !== url) p.view.webContents.loadURL(url);
   } else {
-    const view = new WebContentsView({ webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false } });
+    // nodeIntegrationInSubFrames: no Node anywhere (sandboxed); it lets the extension preloads run in
+    // the panel's frames too, e.g. claude.ai, which Claude's panel shows in a frame and which talks
+    // to the extension (externally_connectable).
+    const view = new WebContentsView({ webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, nodeIntegrationInSubFrames: true } });
     view.setBackgroundColor(windowBackground());
     p = { extensionId, tabId, view, url };
     sidePanels.push(p);
@@ -3523,6 +3526,27 @@ function dropAsks(wcId) {
   }
   if (dropped) pushAsk();
 }
+const PERM_WORDS = { geolocation: 'know your location', camera: 'use your camera', microphone: 'use your microphone', notifications: 'show notifications', 'clipboard-read': 'see text and images you copy' };
+const panelAsks = new Map(); // `${origin}|${kinds}` -> callbacks waiting on the open dialog
+async function askForSidePanel(panel, origin, kinds, callback) {
+  const saved = storedAnswer(origin, kinds);
+  if (saved) return callback(saved === 'allow');
+  const what = kinds.map((k) => PERM_WORDS[k]).filter(Boolean);
+  if (!what.length || !/^https?:/.test(origin)) return callback(false);
+  const key = `${origin}|${kinds.join()}`;
+  if (panelAsks.has(key)) { panelAsks.get(key).push(callback); return; }
+  panelAsks.set(key, [callback]);
+  const info = extKnown.get(panel.extensionId);
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'question', buttons: ['Block', 'Allow'], defaultId: 1, cancelId: 0,
+    message: `${new URL(origin).host} wants to ${what.join(' and ')}`,
+    detail: `It's in the ${info ? extensionName(info) : 'extension'} side panel. You can change this later in Settings › Site permissions.`,
+  });
+  const answer = response === 1 ? 'allow' : 'block';
+  for (const k of kinds) setSitePerm(origin, k, answer);
+  for (const cb of panelAsks.get(key) || []) cb(answer === 'allow');
+  panelAsks.delete(key);
+}
 function setupPermissions() {
   loadSitePerms();
   const originOf = (url) => { try { const o = new URL(url).origin; return o === 'null' ? '' : o; } catch { return ''; } };
@@ -3533,6 +3557,9 @@ function setupPermissions() {
     if (!origin) return callback(false);
     // Extensions get what their manifest declared (approved when they were added); nothing else.
     if (origin.startsWith('chrome-extension://')) return callback(extensionDeclares(origin.slice(19), permission));
+    // A site inside an extension's side panel (claude.ai in Claude's): asked in a dialog, remembered.
+    const panel = sidePanels.find((p) => p.view.webContents === wc);
+    if (panel) return askForSidePanel(panel, origin, permKinds(permission, details), callback);
     // Only tabs can ask (not a popup window an extension opened, say).
     if (!tabs.some((t) => t.view.webContents === wc)) return callback(false);
     const kinds = permKinds(permission, details);

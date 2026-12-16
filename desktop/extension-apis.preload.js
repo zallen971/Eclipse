@@ -227,7 +227,7 @@ try {
       },
     });
     contextBridge.executeInMainWorld({ func: extensionWorld });
-  } else if (/^https?:/.test(href) && globalThis.top === globalThis) {
+  } else if (/^https?:/.test(href)) { // a page or a frame in one (e.g. claude.ai in Claude's side panel)
     // Only on sites an installed extension lists; main.js checks the site again on every message.
     const ids = JSON.parse(ipcRenderer.sendSync('eclipse-crx-external-ids') || '[]');
     if (ids.length) {
