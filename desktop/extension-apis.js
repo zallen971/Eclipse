@@ -554,6 +554,9 @@ function createExtensionApis({ session, extensions, host }) {
     }
   }
   ipcMain.handle('eclipse-crx', onCall);
+  // For message senders: is this webContents a browser tab (and not a side panel or popup)?
+  const isTab = (event, id) => { event.returnValue = !!host.tabWebContents(Number(id)); };
+  ipcMain.on('eclipse-crx-is-tab', isTab);
   const workers = new WeakSet();
   session.serviceWorkers.on('running-status-changed', ({ runningStatus, versionId }) => {
     if (runningStatus !== 'starting') return;
@@ -561,6 +564,7 @@ function createExtensionApis({ session, extensions, host }) {
     if (!sw || workers.has(sw) || !String(sw.scope).startsWith('chrome-extension://')) return;
     workers.add(sw);
     try { sw.ipc.handle('eclipse-crx', (e, ...a) => onCall({ ...e, type: 'service-worker', serviceWorker: sw }, ...a)); } catch {}
+    try { sw.ipc.on('eclipse-crx-is-tab', isTab); } catch {}
   });
 
   sessionExtensions.on('extension-unloaded', (_e, ext) => {

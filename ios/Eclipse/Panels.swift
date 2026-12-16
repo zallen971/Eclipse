@@ -162,23 +162,39 @@ struct TabSpread: View {
                         withAnimation(.snappy) { model.close(tab) }
                     }
                 }
-                Button {
+                actionCard(model.isPrivate ? "New private tab" : "New tab", systemImage: "plus") {
                     model.newTab()
                     onDone()
-                } label: {
-                    VStack(spacing: 8) {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(DockColors.muted.opacity(0.4), style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
-                            .aspectRatio(1.5, contentMode: .fit)
-                            .overlay(Image(systemName: "plus").font(.system(size: 20, weight: .medium)).foregroundStyle(DockColors.muted))
-                        Text("New tab").font(.system(size: 12)).foregroundStyle(DockColors.muted)
+                }
+                // Private browsing: its own tabs; leaving closes them and forgets what they stored.
+                if model.isPrivate {
+                    actionCard("Leave private browsing", systemImage: "hand.raised.slash") {
+                        withAnimation(.snappy) { model.leavePrivate() }
+                    }
+                } else {
+                    actionCard("Private browsing", systemImage: "hand.raised") {
+                        model.enterPrivate()
+                        onDone()
                     }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("New tab")
             }
             .padding(12)
         }
+    }
+
+    /// A dashed card at the end of the grid: New tab, Private browsing.
+    private func actionCard(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(DockColors.muted.opacity(0.4), style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
+                    .aspectRatio(1.5, contentMode: .fit)
+                    .overlay(Image(systemName: systemImage).font(.system(size: 20, weight: .medium)).foregroundStyle(DockColors.muted))
+                Text(title).font(.system(size: 12)).foregroundStyle(DockColors.muted)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 }
 

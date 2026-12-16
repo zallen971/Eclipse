@@ -267,10 +267,11 @@ while you're on it. These are the same settings as desktop's, so with Sync on th
 GitHub's Mac runner converts the real lists, compiles them with WebKit, and checks blocking in a web view
 (`ios/Tests/FilterLists`).
 
-**Private browsing (iOS).** In the dock's menu, **Private Browsing**. Your tabs are set aside and private ones
-open, with their own temporary cookies and site data; pages aren't added to History, and answers to permission
-questions last only until you leave. A hand badge shows in the dock. **Leave Private Browsing** in the same menu
-closes the private tabs, forgets what they stored, and brings your tabs back.
+**Private browsing (iOS).** Open your tabs and tap **Private browsing** (after **New tab**), or long-press the
+address bar and choose **Private Browsing**. Your tabs are set aside and private ones open, with their own
+temporary cookies and site data; pages aren't added to History, and answers to permission questions last only
+until you leave. A hand badge shows in the dock. **Leave private browsing** (in the same places) closes the
+private tabs, forgets what they stored, and brings your tabs back.
 
 **Dark mode and websites (desktop).** In dark mode, a site that doesn't support dark mode shows on white, as
 in other browsers. Eclipse's own pages follow the system.
@@ -366,8 +367,12 @@ or a connected iPhone and press **Run** (⌘R).
 - A free Apple ID can install the app on your own iPhone, but the install expires after 7 days.
 - Sharing it through TestFlight or the App Store needs a paid Apple Developer account.
 
-> This iOS code is written on a machine without Xcode, so changes aren't compiled before they're pushed. If
-> Xcode reports errors, paste them back to Claude to fix.
+**After pulling updates, run `xcodegen` again** (in `ios`) before building. The Xcode project lists the app's
+Swift files when it is generated, so an old one misses files added since. Xcode then reports errors such as
+"Cannot find 'SitePermissionStore' in scope". Regenerating also resets the Team, so choose it again.
+
+> Every push that changes `ios/` is compiled on GitHub's Mac runner (the **Build iOS** check). If Xcode reports
+> errors after you regenerate, paste them back to Claude to fix.
 
 ## Customizing
 

@@ -143,6 +143,41 @@ function extensionWorld() {
     window.close = function () { bridge.invoke('window.close'); return close(); };
   }
 
+  // ---- Message senders as Chrome describes them ----
+  const tabKnown = new Map(); // webContents id -> is it a browser tab?
+  const fixSender = (sender) => {
+    try {
+      if (!sender || !sender.tab || typeof sender.url !== 'string' || !sender.url.startsWith('chrome-extension://')) return sender;
+      const id = sender.tab.id;
+      if (!tabKnown.has(id)) tabKnown.set(id, !!bridge.isTab(id));
+      if (tabKnown.get(id)) return sender;
+      const { tab, ...rest } = sender;
+      return rest;
+    } catch { return sender; }
+  };
+  const senderFixingEvent = (ev, kind) => {
+    const wrapped = new Map();
+    const wrap = (cb) => {
+      if (typeof cb !== 'function') return cb;
+      if (!wrapped.has(cb)) {
+        wrapped.set(cb, kind === 'message'
+          ? function (message, sender, sendResponse) { return cb.call(this, message, fixSender(sender), sendResponse); }
+          : function (port) {
+            const fixed = fixSender(port && port.sender);
+            if (port && fixed !== port.sender) { try { Object.defineProperty(port, 'sender', { value: fixed, configurable: true, enumerable: true }); } catch {} }
+            return cb.call(this, port);
+          });
+      }
+      return wrapped.get(cb);
+    };
+    const out = Object.create(Object.getPrototypeOf(ev));
+    out.addListener = (cb, ...rest) => ev.addListener(wrap(cb), ...rest);
+    out.removeListener = (cb) => { const w = wrapped.get(cb); if (w) ev.removeListener(w); wrapped.delete(cb); };
+    out.hasListener = (cb) => wrapped.has(cb) && ev.hasListener(wrapped.get(cb));
+    out.hasListeners = () => ev.hasListeners();
+    return out;
+  };
+
   // ---- Additions to namespaces the library replaces: done when it freezes `chrome` ----
   const onMessageExternal = new MessageEv('runtime.onMessageExternal');
   const patch = () => {
@@ -168,6 +203,14 @@ function extensionWorld() {
         });
       }
       try { Object.defineProperty(rt, 'onMessageExternal', { value: onMessageExternal, enumerable: true, configurable: true }); } catch {}
+      // Senders: Chrome gives a message from a side panel or a popup no `tab` (extensions such as
+      // Claude refuse their own panel otherwise); Electron calls every page a tab. Drop it there.
+      for (const [name, kind] of [['onMessage', 'message'], ['onConnect', 'port']]) {
+        const ev = rt[name];
+        if (ev && typeof ev.addListener === 'function') {
+          try { Object.defineProperty(rt, name, { value: senderFixingEvent(ev, kind), enumerable: true, configurable: true }); } catch {}
+        }
+      }
     }
   };
   const freeze = Object.freeze;
@@ -220,6 +263,7 @@ try {
   if (isWorker || href.startsWith('chrome-extension://')) {
     contextBridge.exposeInMainWorld('__eclipseCrx', {
       invoke: (name, ...args) => ipcRenderer.invoke('eclipse-crx', name, ...args),
+      isTab: (id) => ipcRenderer.sendSync('eclipse-crx-is-tab', id) === true,
       // Through the extension library's router, so events wake the service worker.
       listen: (extensionId, name, cb) => {
         ipcRenderer.send('crx-add-listener', extensionId, name);
